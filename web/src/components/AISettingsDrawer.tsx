@@ -110,6 +110,7 @@ export default function AISettingsDrawer({ open, onClose }: Props) {
     queryKey: SETTINGS_QUERY_KEY,
     queryFn: getSettings,
     enabled: open,
+    retry: false,
   });
 
   const editingProvider = providers.find((item) => item.id === editingId);
@@ -127,7 +128,7 @@ export default function AISettingsDrawer({ open, onClose }: Props) {
       form.resetFields();
       return;
     }
-    if (initialized.current || !settingsQuery.data) return;
+    if (initialized.current || !settingsQuery.data || settingsQuery.isError) return;
     initialized.current = true;
     const nextProviders = toEditableProviders(settingsQuery.data);
     savedProviders.current = nextProviders;
@@ -139,7 +140,7 @@ export default function AISettingsDrawer({ open, onClose }: Props) {
     setConnectionResult(null);
     setImageResult(null);
     form.setFieldsValue(providerToForm(nextProviders.find((item) => item.id === nextActiveId), settingsQuery.data));
-  }, [form, open, settingsQuery.data]);
+  }, [form, open, settingsQuery.data, settingsQuery.isError]);
 
   const saveMutation = useMutation({
     mutationFn: async () => {
@@ -170,7 +171,7 @@ export default function AISettingsDrawer({ open, onClose }: Props) {
       setActiveProviderId(nextActiveId);
       setFallbackProviderIds(nextFallbackIds);
       const payload: UpdateSettingsPayload = {
-        chat_auto_approve_writes: values.chat_auto_approve_writes,
+        chat_auto_approve_writes: Boolean(values.chat_auto_approve_writes),
         active_provider_id: nextActiveId,
         fallback_provider_ids: nextFallbackIds,
         base_url: nextActive?.base_url || DEFAULT_BASE_URL,
@@ -328,10 +329,12 @@ export default function AISettingsDrawer({ open, onClose }: Props) {
           <Typography.Title level={3} style={{ margin: '8px 0 0', color: 'var(--op-ink)' }}>
             <ApiOutlined /> {t("AI 设置")}</Typography.Title>
         </div>
-          <Button type="primary" loading={saveMutation.isPending} onClick={() => saveMutation.mutate()}>
+          <Button type="primary" loading={saveMutation.isPending} disabled={saveMutation.isPending || settingsQuery.isPending || settingsQuery.isError} onClick={() => saveMutation.mutate()}>
             {t("保存")}</Button>
       </div>
       <Space direction="vertical" size={16} style={{ width: '100%' }}>
+        {settingsQuery.isPending ? <Alert type="info" showIcon message={t("正在加载 AI 设置…")} /> : null}
+        {settingsQuery.isError ? <Alert type="error" showIcon message={t("AI 设置读取失败")} action={<Button onClick={() => void settingsQuery.refetch()}>{t("重试")}</Button>} /> : null}
         <Alert
           type={hasKey && hasBudget ? 'success' : 'warning'}
           showIcon
@@ -543,9 +546,10 @@ export default function AISettingsDrawer({ open, onClose }: Props) {
 
           <Divider />
           <Typography.Title level={5}>{t("权限与安全")}</Typography.Title>
-          <Form.Item label={t("写操作自动确认")} name="chat_auto_approve_writes" valuePropName="checked">
+          <Form.Item label={t("写操作自动确认")} name="chat_auto_approve_writes" valuePropName="checked" tooltip={t("此版本暂不支持自动批准写操作；所有写操作仍需明确确认。") }>
             <Switch />
           </Form.Item>
+          <Typography.Paragraph type="secondary">{t("此版本暂不支持自动批准写操作；所有写操作仍需明确确认。")}</Typography.Paragraph>
 
           <Space wrap className={workflowStyles.actionGroup}>
             <Button icon={<SyncOutlined />} loading={testMutation.isPending} onClick={() => testMutation.mutate()}>

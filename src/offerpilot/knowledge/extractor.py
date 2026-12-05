@@ -69,7 +69,7 @@ _MULTI_NEWLINE_RE = re.compile(r"\n{3,}")
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
 # Spec §8.1 paragraph 拆分按句子边界。中文/英文句号、问号、感叹号都视为句子结束。
-_SENTENCE_BOUNDARY_RE = re.compile(r"(?<=[。！？!?\.])\s+|(?<=\n)")
+_SENTENCE_BOUNDARY_RE = re.compile(r"[。！？；][”’」』》)\]]*|[.!?](?=\s|$)|(?<=\n)")
 
 
 def compute_source_hash(content_bytes: bytes) -> str:
@@ -618,6 +618,12 @@ class MarkdownExtractor:
             )
         if token.type == "table_open":
             return self._consume_table(tokens, index, canonical, offsets, navigator, drafts)
+        if token.type == "code_block":
+            if token.map:
+                char_start = _line_offset(offsets, token.map[0], len(canonical))
+                char_end = _line_offset(offsets, token.map[1], len(canonical))
+                self._emit_code_block(char_start, char_end, canonical, offsets, navigator, drafts)
+            return 1
         if token.type == "fence":
             self._emit_fence(token, canonical, offsets, navigator, drafts)
             return 1
@@ -654,7 +660,7 @@ class MarkdownExtractor:
         inline = tokens[index + 1] if index + 1 < len(tokens) else None
         if inline is None or not inline.content.strip():
             return 3
-        char_start, char_end = _inline_char_range(inline, canonical)
+        char_start, char_end = _inline_char_range(inline, offsets, len(canonical))
         if char_end <= char_start:
             return 3
         text = canonical[char_start:char_end]
@@ -808,7 +814,7 @@ class MarkdownExtractor:
             tokens, index, canonical
         )
         if inline_token is not None and inline_text.strip():
-            char_start, char_end = _inline_char_range(inline_token, canonical)
+            char_start, char_end = _inline_char_range(inline_token, offsets, len(canonical))
             text = canonical[char_start:char_end] if char_end > char_start else inline_text
             # Spec KBR-03：list item 也走 evidence policy（如 ``- 作者：张三`` byline）。
             # canonical slice 含 ``- `` list marker，因此用 marker-stripped 的 inline_text
@@ -816,31 +822,22 @@ class MarkdownExtractor:
             decision = evaluate_block(inline_text, ctx)
             if decision.emit:
                 navigator.push_list_item(open_token.level, inline_text.strip())
-                line_start, line_end = _line_range_from_char(offsets, char_start, char_end)
-                drafts.append(
-                    EvidenceDraft(
-                        block_kind="list_item",
-                        heading_path=navigator.heading_path_tuple(),
-                        char_start=char_start,
-                        char_end=char_end,
-                        line_start=line_start,
-                        line_end=line_end,
-                        canonical_excerpt=text,
-                        search_text=_build_search_text(
-                            navigator.heading_path_tuple(),
-                            navigator.list_path(),
-                            text,
-                        ),
-                        content_hash=_content_hash(text),
-                        locator=(
-                            f"list_item:{navigator.list_locator()}:{line_start}:{char_start}"
-                        ),
-                        extra={
-                            "list_path": list(navigator.list_path()),
-                            "list_level": open_token.level,
-                        },
+                for piece_index, (piece_start, piece_end, piece_text) in enumerate(_split_paragraph(text, char_start)):
+                    line_start, line_end = _line_range_from_char(offsets, piece_start, piece_end)
+                    drafts.append(EvidenceDraft(
+                        block_kind="list_item", heading_path=navigator.heading_path_tuple(),
+                        char_start=piece_start, char_end=piece_end, line_start=line_start, line_end=line_end,
+                        canonical_excerpt=piece_text,
+                        search_text=_build_search_text(navigator.heading_path_tuple(), navigator.list_path(), piece_text),
+                        content_hash=_content_hash(piece_text),
+                        locator=f"list_item:{navigator.list_locator()}:{line_start}:{piece_start}:{piece_index}",
+                        extra={"list_path": list(navigator.list_path()), "list_level": open_token.level},
+                    ))
+                if inline_token is not None:
+                    self._emit_inline_images(
+                        inline=inline_token, parent_char_range=(char_start, char_end),
+                        canonical=canonical, offsets=offsets, navigator=navigator, drafts=drafts,
                     )
-                )
             else:
                 # 占位 push 保持 push/pop 平衡；list_path 跳过空串，不泄漏噪声文本。
                 navigator.push_list_item(open_token.level, "")
@@ -860,6 +857,15 @@ class MarkdownExtractor:
                 cursor += nested
                 consumed += nested
                 continue
+            if current.type in {"paragraph_open", "blockquote_open", "table_open", "fence", "code_block"}:
+                nested = self._emit_block(
+                    tokens=tokens, index=cursor, canonical=canonical, offsets=offsets,
+                    navigator=navigator, drafts=drafts, filter_counts=filter_counts, ctx=ctx,
+                )
+                if nested > 0:
+                    cursor += nested
+                    consumed += nested
+                    continue
             cursor += 1
             consumed += 1
         navigator.pop_list_item(open_token.level)
@@ -878,6 +884,7 @@ class MarkdownExtractor:
     ) -> int:
         open_token = tokens[index]
         navigator.enter_blockquote()
+        quote_depth = navigator.blockquote_depth()
         parts: list[tuple[int, int, str]] = []
         # blockquote 的 canonical slice 含 ``> `` 引用标记；policy 用 marker-stripped 的
         # inline content 判定，与 paragraph/list item 行为一致。
@@ -892,13 +899,22 @@ class MarkdownExtractor:
             if current.type == "paragraph_open":
                 inline = tokens[cursor + 1] if cursor + 1 < len(tokens) else None
                 if inline is not None and inline.content:
-                    start, end = _inline_char_range(inline, canonical)
+                    start, end = _inline_char_range(inline, offsets, len(canonical))
                     if end > start:
                         parts.append((start, end, canonical[start:end]))
                         clean_parts.append(inline.content)
                 cursor += 3
                 consumed += 3
                 continue
+            if current.type in {"bullet_list_open", "ordered_list_open", "fence", "code_block", "table_open", "blockquote_open"}:
+                advanced = self._emit_block(
+                    tokens=tokens, index=cursor, canonical=canonical, offsets=offsets,
+                    navigator=navigator, drafts=drafts, filter_counts=filter_counts, ctx=ctx,
+                )
+                if advanced > 0:
+                    cursor += advanced
+                    consumed += advanced
+                    continue
             cursor += 1
             consumed += 1
         navigator.exit_blockquote()
@@ -932,7 +948,7 @@ class MarkdownExtractor:
                         ),
                         content_hash=_content_hash(excerpt),
                         locator=(
-                            f"blockquote:{navigator.blockquote_depth()}:{line_start}:{piece_start}"
+                            f"blockquote:{quote_depth}:{line_start}:{piece_start}"
                         ),
                     )
                 )
@@ -1010,8 +1026,8 @@ class MarkdownExtractor:
         for row_index, (cells, (line_start_idx, line_end_idx)) in enumerate(rows):
             if not cells:
                 continue
-            char_start = _line_offset(offsets, line_start_idx)
-            char_end = _line_offset(offsets, line_end_idx)
+            char_start = _line_offset(offsets, line_start_idx, len(canonical))
+            char_end = _line_offset(offsets, line_end_idx, len(canonical))
             char_end = min(char_end, len(canonical))
             # Spec §8.2 canonical_excerpt 与 char range 严格对齐；表头单独存放在 extra
             # 和 search_text 中，避免重复原文。
@@ -1042,6 +1058,21 @@ class MarkdownExtractor:
                 )
             )
         return consumed
+    def _emit_code_block(
+        self, char_start: int, char_end: int, canonical: str,
+        offsets: list[int], navigator: "_StructureNavigator", drafts: list[EvidenceDraft],
+    ) -> None:
+        excerpt = canonical[char_start:char_end]
+        for piece_index, (piece_start, piece_end, piece) in enumerate(_split_code_block(excerpt, char_start)):
+            line_start, line_end = _line_range_from_char(offsets, piece_start, piece_end)
+            drafts.append(EvidenceDraft(
+                block_kind="code_block", heading_path=navigator.heading_path_tuple(),
+                char_start=piece_start, char_end=piece_end, line_start=line_start, line_end=line_end,
+                canonical_excerpt=piece,
+                search_text=_build_search_text(navigator.heading_path_tuple(), navigator.list_path(), piece),
+                content_hash=_content_hash(piece),
+                locator=f"code_block:{piece_index}:{line_start}:{piece_start}",
+            ))
 
     def _emit_fence(
         self,
@@ -1055,19 +1086,16 @@ class MarkdownExtractor:
         line_start_idx, line_end_idx = (
             (token.map[0], token.map[1]) if token.map else (0, 0)
         )
-        char_start = _line_offset(offsets, line_start_idx)
-        char_end = _line_offset(offsets, line_end_idx)
+        char_start = _line_offset(offsets, line_start_idx, len(canonical))
+        char_end = _line_offset(offsets, line_end_idx, len(canonical))
         char_end = min(char_end, len(canonical))
         # Spec §8.2 canonical_excerpt 与 char range 严格对齐；token.content 是去掉
         # ``` 行的纯代码，便于拆分与 search_text 使用。
         full_excerpt = canonical[char_start:char_end]
-        code_content = token.content
-        for piece_index, (piece_start, piece_end, _) in enumerate(
+        for piece_index, (piece_start, piece_end, excerpt) in enumerate(
             _split_code_block(full_excerpt, char_start)
         ):
-            excerpt = canonical[piece_start:piece_end]
-            # 拆分时 piece_index 对应代码片段索引，用于 locator 区分。
-            search_text = code_content if piece_index == 0 else excerpt
+            search_text = _build_search_text(navigator.heading_path_tuple(), navigator.list_path(), excerpt)
             line_start, line_end = _line_range_from_char(offsets, piece_start, piece_end)
             drafts.append(
                 EvidenceDraft(
@@ -1144,7 +1172,7 @@ def _locate_image_token(
     url_pos = canonical.find(f"]({src})", cursor, parent_end)
     if url_pos == -1:
         return 0, 0, ""
-    url_end = url_pos + len(f"]({src})") + 1  # 含右括号
+    url_end = url_pos + len(f"]({src})")  # 含右括号
     if url_end > parent_end:
         url_end = parent_end
     # 向左查找最近的 ``![``
@@ -1170,33 +1198,22 @@ def _build_search_text(
     return text
 
 
-def _inline_char_range(token: Optional[Token], canonical_text: str) -> tuple[int, int]:
+def _inline_char_range(token: Optional[Token], offsets: list[int], text_len: int) -> tuple[int, int]:
     if token is None or not token.map:
         return (0, 0)
     start_line = token.map[0]
     end_line = token.map[1] if len(token.map) > 1 else start_line + 1
-    char_start = _line_offset_for(canonical_text, start_line)
-    char_end = _line_offset_for(canonical_text, end_line)
-    return char_start, min(char_end, len(canonical_text))
+    return (
+        _line_offset(offsets, start_line, text_len),
+        min(_line_offset(offsets, end_line, text_len), text_len),
+    )
 
 
-def _line_offset_for(canonical_text: str, line_index: int) -> int:
-    if line_index <= 0:
-        return 0
-    offset = 0
-    for _ in range(line_index):
-        next_newline = canonical_text.find("\n", offset)
-        if next_newline == -1:
-            return len(canonical_text)
-        offset = next_newline + 1
-    return offset
-
-
-def _line_offset(offsets: list[int], line_index: int) -> int:
+def _line_offset(offsets: list[int], line_index: int, text_len: int) -> int:
     if line_index < 0:
         return 0
     if line_index >= len(offsets):
-        return offsets[-1] if offsets else 0
+        return text_len
     return offsets[line_index]
 
 
@@ -1275,20 +1292,21 @@ def _split_paragraph(
 
 def _last_sentence_boundary(text: str, window: int) -> int:
     """在 text[:window] 中找最后一个句子边界位置（inclusive）。"""
-
     search_window = min(len(text), window)
     last = -1
     for match in _SENTENCE_BOUNDARY_RE.finditer(text, 0, search_window):
         last = match.end()
     if last > 0:
         return last
-    # 找不到句子边界时退化为换行或空格
-    fallback_newline = text.rfind("\n", 0, search_window)
-    if fallback_newline > 0:
-        return fallback_newline + 1
-    fallback_space = text.rfind(" ", 0, search_window)
-    if fallback_space > 0:
-        return fallback_space + 1
+    comma = max(text.rfind("，", 0, search_window), text.rfind("、", 0, search_window))
+    if comma > 0:
+        return comma + 1
+    newline = text.rfind("\n", 0, search_window)
+    if newline > 0:
+        return newline + 1
+    space = text.rfind(" ", 0, search_window)
+    if space > 0:
+        return space + 1
     return search_window
 
 
@@ -1329,24 +1347,21 @@ class _StructureNavigator:
 
     def __init__(self) -> None:
         self._headings: list[tuple[int, str]] = []
+        self._seen_top_headings: list[str] = []
         self._list_stack: list[tuple[int, list[str]]] = []
         self._blockquote_depth = 0
 
     def push_heading(self, depth: int, title: str) -> None:
         self._headings = [(d, t) for d, t in self._headings if d < depth]
         self._headings.append((depth, title))
+        if depth == 1 and title not in self._seen_top_headings:
+            self._seen_top_headings.append(title)
 
     def heading_path_tuple(self) -> tuple[str, ...]:
         return tuple(text for _, text in self._headings)
 
     def top_headings(self) -> list[str]:
-        seen: list[str] = []
-        for _, text in self._headings:
-            if text and text not in seen:
-                seen.append(text)
-            if len(seen) >= 10:
-                break
-        return seen
+        return self._seen_top_headings[:10]
 
     def enter_list_level(self, level: int) -> None:
         self._list_stack.append((level, []))
@@ -1368,9 +1383,9 @@ class _StructureNavigator:
             self._list_stack[-1][1].append(text)
 
     def pop_list_item(self, level: int) -> None:
-        for idx in range(len(self._list_stack)):
-            lvl, items = self._list_stack[idx]
-            if lvl == level and items:
+        del level
+        for _, items in reversed(self._list_stack):
+            if items:
                 items.pop()
                 return
 

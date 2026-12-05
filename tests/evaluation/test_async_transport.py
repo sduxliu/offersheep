@@ -425,6 +425,28 @@ def test_async_hostname_bytes_dns_permission_and_unmetered_socket_denial(tmp_pat
     assert "hostname-scope-closed" in result.stdout
 
 
+
+def test_interruptible_stream_publishes_second_chunk_after_queue_is_freed() -> None:
+    import asyncio
+
+    class Source:
+        def __init__(self) -> None:
+            self.index = 0
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            self.index += 1
+            if self.index <= 2:
+                return self.index
+            raise StopAsyncIteration
+
+    stream = interruptible_stream(lambda: asyncio.sleep(0, result=Source()), lambda: None)
+    assert next(stream) == 1
+    assert next(stream) == 2
+    with pytest.raises(StopIteration):
+        next(stream)
 if __name__ == "__main__":
     _hostname_guard_probe(Path(sys.argv[1]))
     sys.__stdout__.write("hostname-scope-closed\n")

@@ -214,7 +214,7 @@ def test_manual_and_actual_tick_persist_identical_read_contract(tmp_path, monkey
         assert record["read"]["search_returned"] == 1
         assert protocol.commands == [
             ("select", ('"INBOX"',), {"readonly": True}),
-            ("search", "UID", "2:*", "SINCE", "09-Oct-2026"), ("logout",),
+            ("search", "UID", "2:*", "SINCE", "08-Oct-2026"), ("logout",),
         ]
         with sessions() as session:
             stored = session.scalar(select(JobMailSyncRun))

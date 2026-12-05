@@ -134,10 +134,10 @@ describe('real AppShell localization with strict synthetic API fixtures', () => 
     await mount('interview'); await switchLocale('en-US');
     expect(document.querySelector('[data-testid="free-practice-workspace"]')).not.toBeNull();
     await click(t('快速模拟'));
-    for (let i = 0; i < 4; i++) await flush();
-    expect(document.querySelector('[data-testid="interview-practice-surface"]')).not.toBeNull();
+    await waitForUi('interview practice surface after lazy mount', () => document.querySelector('[data-testid="interview-practice-surface"]'));
     const before = writes().length; await switchLocale('zh-CN');
-    expect(document.querySelector('[data-testid="interview-practice-surface"]')).not.toBeNull(); expect(writes()).toHaveLength(before);
+    await waitForUi('interview practice surface after language change', () => document.querySelector('[data-testid="interview-practice-surface"]'));
+    expect(writes()).toHaveLength(before);
     await switchLocale('en-US'); expect(chineseUi()).toEqual([]); expect(state.api.unexpected).toEqual([]);
   });
   it('preserves a generated email confirmation preview across language switches without confirming it', async () => {

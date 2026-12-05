@@ -168,6 +168,12 @@ def test_contract_rejects_invalid_candidates(fields: list[dict[str, str]], code:
         validate_structured_fields(fields, RAW)
     assert raised.value.code == code
 
+def test_contract_accepts_evidence_with_pdf_whitespace_differences() -> None:
+    raw_text = "Python\nFastAPI developer"
+    fields = [{"path": "skills.0", "value": "Python", "evidence": "Python FastAPI"}]
+
+    assert validate_structured_fields(fields, raw_text)[0].evidence == "Python FastAPI"
+
 
 def test_contract_rejects_string_and_aggregate_limits() -> None:
     with pytest.raises(ResumeStructureError) as raised:

@@ -1472,9 +1472,11 @@ function AppShellContent() {
   const shouldShowContextualPilot = view !== 'pilot';
   const contextualPilotRailMode = shouldShowContextualPilot
     && pilotRailAvailable
-    && assistantSurface.surface === 'mascot'
-    && !pilotMascotVisible;
-  const contextualPilotOpen = assistantSurface.surface === 'pilot_workspace' || contextualPilotRailMode;
+    && !pilotMascotVisible
+    && (assistantSurface.surface === 'mascot' || assistantSurface.surface === 'haru_chat');
+  const contextualPilotOpen = assistantSurface.surface === 'pilot_workspace'
+    || contextualPilotRailMode
+    || (!pilotRailAvailable && !pilotMascotVisible && assistantSurface.surface === 'haru_chat');
   const pilotControllerTransportActive = isDesktopOwner() || view === 'pilot'
     || contextualPilotOpen
     || assistantSurface.surface === 'haru_chat'
@@ -1642,12 +1644,13 @@ function AppShellContent() {
   const consumePilotOnboardingFocus = (token: number) => {
     setPilotOnboardingFocusToken((current) => (current === token ? 0 : current));
   };
-
   const handleOnboardingAction = (action: OnboardingAction) => {
-    const intent = onboardingActionIntent(action, pilotRailAvailable);
+
+    const intent = onboardingActionIntent(action, contextualPilotRailMode);
     if (intent.view) navigateToView(intent.view);
     if (intent.openApplicationForm) setAddOpen(true);
     if (intent.focusResumeEntry) setResumeOnboardingFocusToken((token) => token + 1);
+    if (intent.openAISettings) setDesktopAISettingsRequest((value) => value + 1);
     if (intent.openPilotDrawer) assistantSurface.openHaru();
     if (intent.focusPilot) {
       nextPilotOnboardingFocusToken.current += 1;
@@ -2405,6 +2408,7 @@ function AppShellContent() {
               onOpenDetail={openApplicationDetail}
               onAttachToPilot={attachToPilot}
               viewState={applicationViewState}
+              onViewStateChange={setApplicationViewState}
             />
           )}
           {view === 'applications-list' && (
@@ -2574,6 +2578,7 @@ function AppShellContent() {
           {view === 'settings' && (
             <SettingsView
               aiSettingsRequest={desktopAISettingsRequest}
+              onAISettingsRequestConsumed={() => setDesktopAISettingsRequest(0)}
               pilotMascotVisible={pilotMascotVisible}
               onPilotMascotVisibleChange={setPilotMascotPreference}
               pilotMascotZoom={pilotMascotZoom}

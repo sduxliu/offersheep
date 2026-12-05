@@ -148,16 +148,33 @@ const SECTIONS: Array<[BlockField, string]> = [
   const [showSaveConfirmation, setShowSaveConfirmation] = useState(false);
   const suppressDraftPersistence = useRef(false);
   const lastPersistedDraft = useRef<string | null>(null);
+  const historyRequestSequence = useRef(0);
+  async function refreshHistoryList() {
+    const sequence = ++historyRequestSequence.current;
+    try {
+      const items = await listOfferNegotiationProposals(offer.id);
+      if (!open || sequence !== historyRequestSequence.current) return;
+      setHistory(items);
+    } catch {
+      /* 保留当前历史列表 */
+    }
+  }
+
+  async function refreshHistory() {
+    const sequence = ++historyRequestSequence.current;
+    const [historyResult, restoredResult] = await Promise.allSettled([
+      listOfferNegotiationProposals(offer.id),
+      draft?.proposalId ? getOfferNegotiationProposal(draft.proposalId) : Promise.resolve(null),
+    ]);
+    if (!open || sequence !== historyRequestSequence.current) return;
+    if (historyResult.status === 'fulfilled') setHistory(historyResult.value);
+    if (restoredResult.status === 'fulfilled' && restoredResult.value && 'proposal' in restoredResult.value && restoredResult.value.proposal) setProposal(restoredResult.value);
+  }
 
   useEffect(() => {
     if (!open) return;
-    void Promise.all([
-      listOfferNegotiationProposals(offer.id),
-      draft?.proposalId ? getOfferNegotiationProposal(draft.proposalId) : Promise.resolve(null),
-    ]).then(([items, restored]) => {
-      setHistory(items);
-      if (restored && 'proposal' in restored && restored.proposal) setProposal(restored);
-    }).catch(() => setHistory([]));
+    void refreshHistory();
+    return () => { historyRequestSequence.current += 1; };
   }, [draft?.proposalId, offer.id, open]);
 
   useEffect(() => {
@@ -342,6 +359,7 @@ const SECTIONS: Array<[BlockField, string]> = [
         setError(t("上次请求结果待确认，请使用原尝试重试；输入已冻结。"));
       } else {
         setProposal(result);
+        void refreshHistoryList();
         setSelectedBlocks([]);
         setEdits({});
         setResultUnknown(false);
@@ -390,6 +408,7 @@ const SECTIONS: Array<[BlockField, string]> = [
         edited_content: edits,
       }, entrypoint);
       setProposal((current) => current ? { ...current, brief } : current);
+      void refreshHistoryList();
       setResultUnknown(false);
       setPendingOperation(null);
       suppressDraftPersistence.current = true;
@@ -417,7 +436,6 @@ const SECTIONS: Array<[BlockField, string]> = [
 
   const retry = () => {
     setError(null);
-    setResultUnknown(false);
     if (pendingOperation === 'confirm') void confirm(true);
     else void submitGeneration(true);
   };

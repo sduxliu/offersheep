@@ -90,6 +90,12 @@ class JDAnalysesRepository:
             jd_version_id=data.jd_version_id,
         )
         with self._session_factory() as session:
+            if data.application_id is not None and session.scalar(
+                select(Application.id).where(
+                    Application.id == data.application_id, Application.deleted_at.is_(None)
+                )
+            ) is None:
+                raise ValueError("application is unavailable")
             session.add(analysis)
             session.commit()
             session.refresh(analysis)
@@ -103,7 +109,9 @@ class JDAnalysesRepository:
             session.execute(text("BEGIN IMMEDIATE"))
             current = session.scalar(
                 select(ApplicationJDVersion)
+                .join(Application, Application.id == ApplicationJDVersion.application_id)
                 .where(ApplicationJDVersion.application_id == data.application_id)
+                .where(Application.deleted_at.is_(None))
                 .order_by(desc(ApplicationJDVersion.version_number))
                 .limit(1)
             )
@@ -122,7 +130,10 @@ class JDAnalysesRepository:
             return analysis
 
     def list(self, application_id: int = 0) -> list[JDAnalysis]:
-        statement = select(JDAnalysis)
+        statement = select(JDAnalysis).outerjoin(Application, Application.id == JDAnalysis.application_id)
+        statement = statement.where(
+            (JDAnalysis.application_id.is_(None)) | (Application.deleted_at.is_(None))
+        )
         if application_id > 0:
             statement = statement.where(JDAnalysis.application_id == application_id)
         statement = statement.order_by(JDAnalysis.created_at.desc())
@@ -130,8 +141,14 @@ class JDAnalysesRepository:
             return list(session.scalars(statement))
 
     def get(self, analysis_id: int) -> Optional[JDAnalysis]:
+        statement = (
+            select(JDAnalysis)
+            .outerjoin(Application, Application.id == JDAnalysis.application_id)
+            .where(JDAnalysis.id == analysis_id)
+            .where((JDAnalysis.application_id.is_(None)) | (Application.deleted_at.is_(None)))
+        )
         with repository_session(self._session_factory, self._session) as session:
-            return session.get(JDAnalysis, analysis_id)
+            return session.scalar(statement)
 
     def list_jd_analyses_scoped(
         self,
@@ -142,13 +159,16 @@ class JDAnalysesRepository:
         require_scoped_optional_id(application_id, "application_id")
         session = binding.session
         if constraint.mode == "unrestricted":
-            statement = select(JDAnalysis)
+            statement = (
+                select(JDAnalysis)
+                .outerjoin(Application, Application.id == JDAnalysis.application_id)
+                .where((JDAnalysis.application_id.is_(None)) | (Application.deleted_at.is_(None)))
+            )
             if application_id is not None:
                 statement = statement.where(JDAnalysis.application_id == application_id)
             statement = statement.order_by(JDAnalysis.created_at.desc())
             with session.no_autoflush:
                 return list(session.scalars(statement))
-
         allowed_id = _restricted_scope_id(constraint)
         scope_parent = (
             select(Application.id.label("_scope_application_id"))
@@ -179,7 +199,15 @@ class JDAnalysesRepository:
         session = binding.session
         if constraint.mode == "unrestricted":
             with session.no_autoflush:
-                return session.get(JDAnalysis, analysis_id)
+                return session.scalar(
+                    select(JDAnalysis)
+                    .outerjoin(Application, Application.id == JDAnalysis.application_id)
+                    .where(JDAnalysis.id == analysis_id)
+                    .where(
+                        (JDAnalysis.application_id.is_(None))
+                        | (Application.deleted_at.is_(None))
+                    )
+                )
         allowed_id = _restricted_scope_id(constraint)
         with session.no_autoflush:
             analysis = session.scalar(

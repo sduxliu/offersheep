@@ -76,6 +76,10 @@ def test_create_and_list_application_events_with_application_fields(tmp_path):
     assert listed.status_code == 200
     assert listed.json()[0]["company_name"] == "ByteDance"
     assert listed.json()[0]["position_name"] == "Backend"
+    detail = client.get(f"/api/application-events/{body['id']}")
+    assert detail.status_code == 200
+    assert detail.json()["company_name"] == "ByteDance"
+    assert detail.json()["position_name"] == "Backend"
 
 
 def test_list_application_events_month_stays_within_requested_month(tmp_path):

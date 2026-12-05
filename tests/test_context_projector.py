@@ -19,6 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from fastapi.testclient import TestClient
 
 import offerpilot.context_projector.manifest as manifest_module
+
 from offerpilot.agent_runtime.events import (
     JournalEventValidationError,
     validate_context_manifest_json,
@@ -63,7 +64,7 @@ from offerpilot.context_projector.gateway import (
     SingleCandidateAgentTransport,
     normalize_provider_endpoint,
 )
-from offerpilot.context_projector.history import group_history, select_history
+from offerpilot.context_projector.history import _terms, group_history, select_history
 from offerpilot.context_projector.loader import ContextSourceLoader, fetch_rows
 from offerpilot.context_projector.manifest import (
     MANIFEST_SIGNAL_VALUES,
@@ -86,6 +87,11 @@ from offerpilot.db import init_database, journal_session_factory_for_data_dir
 from offerpilot.models import AgentContextSnapshot, AgentEvent, AgentRun, Conversation
 from offerpilot.repositories.agent_runs import AgentRunRepository
 from offerpilot.api import create_app
+
+def test_history_terms_keep_chinese_bigrams_after_many_latin_tokens() -> None:
+    terms = _terms(" ".join(f"token{i}" for i in range(650)) + " 中文测试")
+
+    assert {"中文", "文测", "测试"}.issubset(terms)
 
 
 _TEST_TOOL_CATALOG = build_model_tool_catalog()

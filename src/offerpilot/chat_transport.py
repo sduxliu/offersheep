@@ -81,6 +81,9 @@ CleanupCallback: TypeAlias = Callable[[CompletionReason | None], object]
 CHAT_AGENT_TIMEOUT_SECONDS: Final[float] = 120.0
 SSE_POLL_SECONDS: Final[float] = 0.1
 _ResultT = TypeVar("_ResultT")
+
+SSE_HEARTBEAT_SECONDS: Final[float] = 15.0
+_SSE_HEARTBEAT = object()
 _EVENT_NAMES: Final[dict[type[object], str]] = {
     MetaEvent: "meta",
     UserMessageSavedEvent: "user_message_saved",
@@ -281,6 +284,8 @@ class _SseInvocationIterator(Generic[_ResultT], Iterator[RuntimeEvent]):
         "_result_set",
         "_shutdown_called",
         "_on_cancel",
+        "_last_heartbeat",
+        "_emit_heartbeat",
     )
 
     def __init__(
@@ -292,6 +297,7 @@ class _SseInvocationIterator(Generic[_ResultT], Iterator[RuntimeEvent]):
         poll_seconds: float,
         executor_factory: Callable[..., ThreadPoolExecutor],
         on_cancel: Callable[[], object] | None = None,
+        emit_heartbeat: bool = False,
     ) -> None:
         self.event_queue: Queue[RuntimeEvent | object] = Queue()
         self.poll_seconds = poll_seconds
@@ -303,6 +309,8 @@ class _SseInvocationIterator(Generic[_ResultT], Iterator[RuntimeEvent]):
         self._result_set = False
         self._shutdown_called = False
         self._on_cancel = on_cancel
+        self._last_heartbeat = perf_counter()
+        self._emit_heartbeat = emit_heartbeat
         self._executor = executor_factory(max_workers=1)
         sink = _QueueRuntimeEventSink(self.event_queue, self.cancel_event, control)
         self._future: Future[_ResultT] = self._executor.submit(
@@ -357,14 +365,28 @@ class _SseInvocationIterator(Generic[_ResultT], Iterator[RuntimeEvent]):
                 if not self._control.is_active():
                     self._future.cancel()
                     _raise_control_terminal(self._control)
+                timeout = (
+                    min(
+                        self.poll_seconds,
+                        max(0.001, SSE_HEARTBEAT_SECONDS - (perf_counter() - self._last_heartbeat)),
+                    )
+                    if self._emit_heartbeat
+                    else self.poll_seconds
+                )
                 try:
-                    item = self.event_queue.get(timeout=self.poll_seconds)
+                    item = self.event_queue.get(timeout=timeout)
                 except Empty as exc:
                     if not self._control.is_active():
                         self._future.cancel()
                         _raise_control_terminal(self._control)
                     if self._deadline_expired():
                         self._timeout(exc)
+                    if (
+                        self._emit_heartbeat
+                        and perf_counter() - self._last_heartbeat >= SSE_HEARTBEAT_SECONDS
+                    ):
+                        self._last_heartbeat = perf_counter()
+                        return cast(RuntimeEvent, _SSE_HEARTBEAT)
                     continue
                 if item is self._sentinel:
                     # The sentinel proves the sole worker is done.  Lock the
@@ -464,6 +486,7 @@ class SseAgentExecutionHost(Generic[_ResultT]):
             poll_seconds=self.poll_seconds,
             executor_factory=self._executor_factory,
             on_cancel=None,
+            emit_heartbeat=True,
         )
 
     def iter_events(
@@ -815,6 +838,9 @@ def runtime_sse_content(
     sequence = 0
     try:
         for event in streamed:
+            if event is _SSE_HEARTBEAT:
+                yield ": heartbeat\n\n"
+                continue
             if not _runtime_stream_event_visible(control, event):
                 continue
             sequence += 1

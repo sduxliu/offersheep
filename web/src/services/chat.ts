@@ -363,13 +363,18 @@ async function postChatStream(
     }
   });
   const reader = response.body.getReader();
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    parser.push(decoder.decode(value, { stream: true }));
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parser.push(decoder.decode(value, { stream: true }));
+    }
+    parser.push(decoder.decode());
+    parser.flush();
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
   }
-  parser.push(decoder.decode());
-  parser.flush();
   if (!completed) {
     throw new Error(t("对话没有返回完整结果，请重试。"));
   }

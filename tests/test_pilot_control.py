@@ -289,6 +289,33 @@ def test_monotonic_expiry_cannot_be_extended_by_a_late_heartbeat(control_store, 
     finally:
         control.finish('interrupted')
 
+def test_is_active_throttles_sqlite_reads_and_finish_invalidates_cache(control_store, monkeypatch):
+    from contextlib import contextmanager
+
+    _, controls, turns, _ = control_store
+    turn = admit(turns)
+    lease = controls.claim_start(turn.turn_id)
+    reads = 0
+    original_session = controls._session
+
+    @contextmanager
+    def counted_session():
+        nonlocal reads
+        reads += 1
+        with original_session() as session:
+            yield session
+
+    monkeypatch.setattr(controls, "_session", counted_session)
+    try:
+        assert controls.is_active(lease)
+        assert controls.is_active(lease)
+        assert reads == 1
+        controls.finish(lease, "interrupted")
+        assert not controls.is_active(lease)
+        assert reads == 3
+    finally:
+        controls.finish(lease, "interrupted")
+
 
 @pytest.mark.parametrize('late_state', ['failed', 'completed', 'waiting_confirmation'])
 def test_timeout_finish_remains_unknown_when_initial_terminal_probe_misses(

@@ -4,20 +4,23 @@ import { listReminderCandidates } from '@/services/reminders';
 
 export const REMINDER_CANDIDATES_QUERY_KEY = ['reminder-candidates'] as const;
 const SOURCE_QUERY_ROOTS = new Set(['applications', 'events', 'calendar', 'offers', 'notes', 'interview-notes', 'interview-preparation']);
+const sourceSubscriptions = new WeakSet<object>();
 
 /** All surfaces share one read model; callers must distinguish loading/error from []. */
 export function useReminderCandidates() {
   const client = useQueryClient();
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  useEffect(() => client.getQueryCache().subscribe((event) => {
-    if (event.type === 'updated' && SOURCE_QUERY_ROOTS.has(String(event.query.queryKey[0]))
-      && (event.action.type === 'invalidate' || event.action.type === 'success')) {
-      // Explicit cancellation also fences an initial request with no cached data.
-      // invalidateQueries alone coalesces that request and can accept its stale result.
-      void client.cancelQueries({ queryKey: REMINDER_CANDIDATES_QUERY_KEY }).then(() =>
-        client.invalidateQueries({ queryKey: REMINDER_CANDIDATES_QUERY_KEY }));
-    }
-  }), [client]);
+  useEffect(() => {
+    if (sourceSubscriptions.has(client)) return;
+    client.getQueryCache().subscribe((event) => {
+      if (event.type === 'updated' && SOURCE_QUERY_ROOTS.has(String(event.query.queryKey[0]))
+        && (event.action.type === 'invalidate' || event.action.type === 'success')) {
+        void client.cancelQueries({ queryKey: REMINDER_CANDIDATES_QUERY_KEY }).then(() =>
+          client.invalidateQueries({ queryKey: REMINDER_CANDIDATES_QUERY_KEY }));
+      }
+    });
+    sourceSubscriptions.add(client);
+  }, [client]);
   const query = useQuery({
     queryKey: [...REMINDER_CANDIDATES_QUERY_KEY, timezone],
     queryFn: ({ signal }) => listReminderCandidates(timezone, signal),

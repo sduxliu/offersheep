@@ -5,7 +5,7 @@ import { displayPilotUiMessage } from './model';
 import ConversationSummaryControl from '../ConversationSummaryControl';
 import { chatImageScope, type ChatImageReference } from '@/services/chatImages';
 import ConversationReadinessControl from '../ConversationReadinessControl';
-import { useEffect, useReducer, useRef, useState, createElement } from 'react';
+import { useCallback, useEffect, useReducer, useRef, useState, createElement } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Drawer, App as AntApp, Button } from 'antd';
 import {
@@ -308,6 +308,7 @@ function ChatPanelView({
   const {
     turns,
     setTurns,
+    displayTurns,
     conversationId: convID,
     setConversationId: setConvID,
     pending,
@@ -431,7 +432,8 @@ function ChatPanelView({
     return Number.isFinite(stored) && stored > 0 ? clampChatWidth(stored) : DEFAULT_CHAT_WIDTH;
   });
   const endRef = useRef<HTMLDivElement>(null);
-  const threadOfferId = useRef<number | undefined>(undefined);
+  const threadOfferId = useRef(offerId);
+  const nearBottomRef = useRef(true);
   const actionOwnerRef = useRef({});
   const confirmRetryButtonRef = useRef<HTMLButtonElement | null>(null);
   const restoreConfirmationRetryFocusRef = useRef(false);
@@ -656,8 +658,21 @@ function ChatPanelView({
   }, [offerId]);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [turns, pending, loading]);
+    nearBottomRef.current = true;
+    const container = endRef.current?.parentElement;
+    if (!container) return;
+    const update = () => { nearBottomRef.current = container.scrollHeight - container.scrollTop - container.clientHeight <= 120; };
+    update();
+    container.addEventListener('scroll', update, { passive: true });
+    return () => container.removeEventListener('scroll', update);
+  }, [open, docked, inlinePage, convID]);
+
+  useEffect(() => {
+    if (!nearBottomRef.current) return;
+    if (typeof endRef.current?.scrollIntoView === 'function') {
+      endRef.current.scrollIntoView({ behavior: hasStreamingAssistantContent ? 'auto' : 'smooth' });
+    }
+  }, [displayTurns, pending, loading, hasStreamingAssistantContent]);
 
   useEffect(() => {
     const onResize = () => setDrawerWidth((w) => clampChatWidth(w));
@@ -1239,6 +1254,11 @@ function ChatPanelView({
       }
     }
   }
+  const sendMessageRef = useRef(sendMessage);
+  sendMessageRef.current = sendMessage;
+  const continueTaskAction = useCallback((action: string) => {
+    void sendMessageRef.current(`继续处理：${action}`);
+  }, []);
 
   function retryLastMessage() {
     if ((!lastFailedText && !controller.lastSubmissionRef.current?.context.image_attachment_ids?.length) || loading || activePending) return;
@@ -1701,7 +1721,7 @@ function ChatPanelView({
                     onOpenEvidence={onOpenEvidence}
                     onReferenceImage={referenceImage}
                     actionsDisabled={composerDisabled}
-                    onAction={(action) => void sendMessage(`继续处理：${action}`)}
+                    onAction={continueTaskAction}
                   />
                 ))
               )}

@@ -32,6 +32,8 @@ interface Props {
   onOpenNegotiation?: (offer: Offer) => void;
 }
 
+const EMPTY_OFFERS: Offer[] = [];
+
 export default function OfferCenterView({
   applications,
   onCoach,
@@ -93,10 +95,17 @@ export default function OfferCenterView({
     onOpenNegotiation?.(offer);
   };
 
-  const { data: offers = [], isLoading, isError, isFetching, refetch } = useQuery({
+  const { data: offers = EMPTY_OFFERS, isLoading, isError, isFetching, refetch } = useQuery({
     queryKey: ['offers'],
     queryFn: () => listOffers(),
+    retry: false,
   });
+  useEffect(() => {
+    setSelectedIds((current) => {
+      const next = current.filter((id) => offers.some((offer) => offer.id === id));
+      return next.length === current.length ? current : next;
+    });
+  }, [offers]);
 
   useEffect(() => {
     if (focusOfferId === undefined || isLoading || isError || isFetching) return;
@@ -112,8 +121,10 @@ export default function OfferCenterView({
     onEvidenceFocusConsumed?.();
   }, [focusOfferId, isLoading, isError, isFetching, offers, onEvidenceFocusConsumed]);
 
-  const toggleSelect = (id: number) =>
-    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  const toggleSelect = (id: number) => setSelectedIds((prev) => {
+    const currentIds = prev.filter((selectedId) => offers.some((offer) => offer.id === selectedId));
+    return currentIds.includes(id) ? currentIds.filter((selectedId) => selectedId !== id) : [...currentIds, id];
+  });
   const selectedOffers = selectedIds
     .map((id) => offers.find((offer) => offer.id === id))
     .filter((offer): offer is Offer => Boolean(offer));
@@ -162,7 +173,7 @@ export default function OfferCenterView({
         <Col>
           {mode === 'selection' ? (
             <Space>
-              <Button icon={<SwapOutlined />} disabled={selectedIds.length < 2} onClick={() => setCompareOpen(true)}>{t("开始比较（已选 {count}）", { count: selectedIds.length })}
+              <Button icon={<SwapOutlined />} disabled={selectedOffers.length < 2} onClick={() => setCompareOpen(true)}>{t("开始比较（已选 {count}）", { count: selectedOffers.length })}
               </Button>
                 <Button icon={<PlusOutlined />} onClick={openCreateOffer}>{t("录入 Offer")}</Button>
             </Space>

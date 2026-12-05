@@ -33,8 +33,8 @@ def register_skill(cfg: Config, payload: dict[str, Any]) -> Config:
     if requested_id and requested_id != skill_id:
         raise SkillRegistryError("manifest id must match id")
     current = _skill_by_id(cfg, skill_id)
-    trusted = bool(payload.get("trusted", current.trusted if current is not None else False))
-    enabled = bool(payload.get("enabled", current.enabled if current is not None else False))
+    trusted = _strict_bool(payload, "trusted", current.trusted if current is not None else False)
+    enabled = _strict_bool(payload, "enabled", current.enabled if current is not None else False)
     if enabled and not trusted:
         raise SkillRegistryError("skill must be trusted before enabling")
     source = str(payload.get("source") or (current.source if current is not None else ""))
@@ -60,8 +60,8 @@ def update_skill(cfg: Config, skill_id: str, payload: dict[str, Any]) -> Config:
     current = _skill_by_id(cfg, skill_id)
     if current is None:
         raise KeyError(skill_id)
-    trusted = bool(payload.get("trusted", current.trusted))
-    enabled = bool(payload.get("enabled", current.enabled))
+    trusted = _strict_bool(payload, "trusted", current.trusted)
+    enabled = _strict_bool(payload, "enabled", current.enabled)
     if enabled and not trusted:
         raise SkillRegistryError("skill must be trusted before enabling")
     next_skill = current.model_copy(update={"trusted": trusted, "enabled": enabled})
@@ -69,6 +69,12 @@ def update_skill(cfg: Config, skill_id: str, payload: dict[str, Any]) -> Config:
         update={"skills": [next_skill if skill.id == skill_id else skill for skill in cfg.skills]}
     )
 
+
+def _strict_bool(payload: dict[str, Any], key: str, fallback: bool) -> bool:
+    value = payload.get(key, fallback)
+    if type(value) is not bool:
+        raise SkillRegistryError(f"{key} must be a boolean")
+    return value
 
 def _skill_payload(skill: SkillPackage, loaded: list[str]) -> dict[str, Any]:
     return {

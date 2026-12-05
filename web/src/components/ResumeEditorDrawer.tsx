@@ -1,7 +1,7 @@
 import { liveText } from '@/i18n/liveText';
 import { localizedModal } from '@/i18n/modal';
 import { t, useLocale } from '@/i18n';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Input, Progress, Space, Tag, message } from 'antd';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { updateResume } from '@/services/resumes';
@@ -271,7 +271,7 @@ export default function ResumeEditorDrawer({
             ))}
           </nav>
           <section className={styles.sectionEditor}>
-            <StructuredSection section={activeSection} draft={draft} onChange={setDraft} imported={resume.source === 'upload'} />
+            <StructuredSection key={`${resume.id}-${activeSection}`} section={activeSection} draft={draft} onChange={setDraft} imported={resume.source === 'upload'} />
           </section>
         </div>
       )}
@@ -299,6 +299,7 @@ export default function ResumeEditorDrawer({
 
 function StructuredSection({ section, draft, onChange, imported = false }: { section: SectionKey; draft: StructuredResumeDraft; onChange: (draft: StructuredResumeDraft) => void; imported?: boolean }) {
   useLocale();
+  const [rawLists, setRawLists] = useState<Record<string, string>>({});
   if (section === 'original') return <>
     <div className={styles.sectionTitle}>{t("PDF 提取原文")}</div>
     <p>{t("这是上传文件提取的文字，分类和填写“其他”不会修改它。需要重新提取时请重新上传文件。")}</p>
@@ -307,8 +308,8 @@ function StructuredSection({ section, draft, onChange, imported = false }: { sec
   if (section === 'intent') {
     return <>
       <div className={styles.sectionTitle}>{t("求职意向")}</div>
-      <LabeledInput label={t("目标岗位")} value={draft.careerIntent.targetRoles.join(', ')} onChange={(value) => onChange({ ...draft, careerIntent: { ...draft.careerIntent, targetRoles: splitList(value) } })} />
-      <LabeledInput label={t("目标城市")} value={draft.careerIntent.targetLocations.join(', ')} onChange={(value) => onChange({ ...draft, careerIntent: { ...draft.careerIntent, targetLocations: splitList(value) } })} />
+      <label className={styles.fieldLabel}>{t("目标岗位")}<Input.TextArea autoSize={{ minRows: 2, maxRows: 5 }} value={rawLists.targetRoles ?? draft.careerIntent.targetRoles.join(', ')} onChange={(event) => { const value = event.target.value; setRawLists((current) => ({ ...current, targetRoles: value })); onChange({ ...draft, careerIntent: { ...draft.careerIntent, targetRoles: splitList(value) } }); }} /></label>
+      <label className={styles.fieldLabel}>{t("目标城市")}<Input.TextArea autoSize={{ minRows: 2, maxRows: 5 }} value={rawLists.targetLocations ?? draft.careerIntent.targetLocations.join(', ')} onChange={(event) => { const value = event.target.value; setRawLists((current) => ({ ...current, targetLocations: value })); onChange({ ...draft, careerIntent: { ...draft.careerIntent, targetLocations: splitList(value) } }); }} /></label>
     </>;
   }
   if (section === 'contact') {
@@ -322,7 +323,7 @@ function StructuredSection({ section, draft, onChange, imported = false }: { sec
   if (section === 'skills') {
     return <>
       <div className={styles.sectionTitle}>{t("技能")}</div>
-      <Input.TextArea rows={8} value={draft.skills.join('\n')} placeholder={t("每行一个技能")} onChange={(event) => onChange({ ...draft, skills: event.target.value.split('\n').map((item) => item.trim()).filter(Boolean) })} />
+      <Input.TextArea rows={8} value={rawLists.skills ?? draft.skills.join('\n')} placeholder={t("每行一个技能")} onChange={(event) => { const value = event.target.value; setRawLists((current) => ({ ...current, skills: value })); onChange({ ...draft, skills: splitLines(value) }); }} />
     </>;
   }
   if (section === 'other') {
@@ -347,33 +348,41 @@ function StructuredSection({ section, draft, onChange, imported = false }: { sec
 
 function EntrySection({ title, entries, fields, onChange }: { title: string; entries: Record<string, unknown>[]; fields: string[][]; onChange: (entries: Record<string, unknown>[]) => void }) {
   useLocale();
+  const [rawLists, setRawLists] = useState<Record<string, string>>({});
+  const entryIdsRef = useRef<string[]>([]);
+  const nextEntryIdRef = useRef(0);
+  while (entryIdsRef.current.length < entries.length) entryIdsRef.current.push(`entry-${nextEntryIdRef.current++}`);
+  if (entryIdsRef.current.length > entries.length) entryIdsRef.current.length = entries.length;
   const move = (index: number, offset: number) => {
     const target = index + offset;
     if (target < 0 || target >= entries.length) return;
     const next = [...entries];
     [next[index], next[target]] = [next[target], next[index]];
+    const nextIds = [...entryIdsRef.current];
+    [nextIds[index], nextIds[target]] = [nextIds[target], nextIds[index]];
+    entryIdsRef.current = nextIds;
     onChange(next);
   };
   return <>
     <div className={styles.sectionTitle}>{title}</div>
     <div className={styles.structuredEntryList}>
       {entries.map((entry, index) => (
-        <div className={styles.structuredEntry} key={`${index}-${stringValue(entry[fields[0][0]])}`}>
+        <div className={styles.structuredEntry} key={entryIdsRef.current[index]}>
           <div className={styles.structuredEntryToolbar}>
             <strong>{title} {index + 1}</strong>
             <Space size="small">
               <Button size="small" disabled={index === 0} onClick={() => move(index, -1)}>{t("上移")}</Button>
               <Button size="small" disabled={index === entries.length - 1} onClick={() => move(index, 1)}>{t("下移")}</Button>
-              <Button size="small" danger onClick={() => onChange(entries.filter((_, itemIndex) => itemIndex !== index))}>{t("删除")}</Button>
+              <Button size="small" danger onClick={() => { entryIdsRef.current = entryIdsRef.current.filter((_, itemIndex) => itemIndex !== index); onChange(entries.filter((_, itemIndex) => itemIndex !== index)); }}>{t("删除")}</Button>
             </Space>
           </div>
           {fields.map(([field, label]) => field === 'highlights' ? (
-            <div key={field}><label className={styles.fieldLabel}>{label}</label><Input.TextArea rows={4} value={arrayText(entry[field])} onChange={(event) => onChange(entries.map((item, itemIndex) => itemIndex === index ? { ...item, [field]: event.target.value.split('\n').filter(Boolean) } : item))} /></div>
+            <div key={field}><label className={styles.fieldLabel}>{label}</label><Input.TextArea rows={4} value={rawLists[`${entryIdsRef.current[index]}-${field}`] ?? arrayText(entry[field])} onChange={(event) => { const value = event.target.value; const draftKey = `${entryIdsRef.current[index]}-${field}`; setRawLists((current) => ({ ...current, [draftKey]: value })); onChange(entries.map((item, itemIndex) => itemIndex === index ? { ...item, [field]: splitLines(value) } : item)); }} /></div>
           ) : <LabeledInput key={field} label={label} value={stringValue(entry[field])} onChange={(value) => onChange(entries.map((item, itemIndex) => itemIndex === index ? { ...item, [field]: value } : item))} />)}
         </div>
       ))}
     </div>
-    <Button onClick={() => onChange([...entries, {}])}>{t("新增{title}", { title })}</Button>
+    <Button onClick={() => { entryIdsRef.current = [...entryIdsRef.current, `entry-${nextEntryIdRef.current++}`]; onChange([...entries, {}]); }}>{t("新增{title}", { title })}</Button>
   </>;
 }
 
@@ -383,5 +392,6 @@ function LabeledInput({ label, value, onChange }: { label: string; value: string
 }
 
 function splitList(value: string) { return value.split(/[,，\n]/).map((item) => item.trim()).filter(Boolean); }
+function splitLines(value: string) { return value.split(/\r?\n/).map((item) => item.trim()).filter(Boolean); }
 function stringValue(value: unknown) { return typeof value === 'string' ? value : ''; }
 function arrayText(value: unknown) { return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string').join('\n') : ''; }

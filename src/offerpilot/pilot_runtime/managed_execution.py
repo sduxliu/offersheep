@@ -1476,6 +1476,8 @@ class RuntimeExecutionManager:
                         continue
                     if handle.state == "queued":
                         self._finish_before_start_locked(handle, "runtime deadline exhausted")
+                    elif handle.state == "stopped":
+                        self._finish_exception_locked(handle, "stopped", _SAFE_STOP_MESSAGE)
                     elif handle.state in {"running", "accepted"}:
                         self._finish_unknown_locked(handle, "runtime deadline exhausted", honor_finish_claim=True)
 

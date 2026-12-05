@@ -569,7 +569,7 @@ def generate_question(
                             "question": {"type": "string", "minLength": 1, "maxLength": 1000},
                             "evidence_ids": {
                                 "type": "array",
-                                "items": {"type": "string", "enum": allowed_evidence_ids},
+                                "items": {"type": "string", **({"enum": allowed_evidence_ids} if allowed_evidence_ids else {})},
                             },
                         },
                     },

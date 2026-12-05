@@ -595,10 +595,18 @@ def resume_add(
     name: str = typer.Option("", "--name", "-n", help="optional resume name"),
 ) -> None:
     text = file.read_text(encoding="utf-8")
+    data_dir = resolve_data_dir().resolve()
+    managed_resume_dir = (data_dir / "resumes").resolve()
+    try:
+        resolved_file = file.resolve()
+        resolved_file.relative_to(managed_resume_dir)
+        file_path = resolved_file.relative_to(data_dir).as_posix()
+    except ValueError:
+        file_path = ""
     created = _resumes_repo().create(
         ResumeCreate(
             name=name,
-            file_path=str(file),
+            file_path=file_path,
             parsed_data=text,
             parse_status="text-ready",
         )

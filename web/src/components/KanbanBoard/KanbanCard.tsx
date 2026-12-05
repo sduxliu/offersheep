@@ -120,6 +120,7 @@ const STATUS_OPTIONS = (Object.entries(STATUS_LABELS) as [ApplicationStatus, str
               style={{ color: '#94a3b8', cursor: 'pointer' }}
               onClick={(e) => e.stopPropagation()}
               onPointerDown={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
             />
           </Popconfirm>
         </span>

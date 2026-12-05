@@ -159,8 +159,10 @@ export default function ResumeLibraryView({
     e.preventDefault();
     dragCounter.current = 0;
     setDragActive(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) uploadFile(file);
+    if (uploadMut.isPending) return;
+    const files = Array.from(e.dataTransfer.files ?? []);
+    if (files.length !== 1) { message.error(liveText(() => t("一次只能上传一个 PDF 文件"))); return; }
+    uploadFile(files[0]);
   };
 
   const resumes = resumesQuery.data ?? [];
@@ -299,7 +301,7 @@ export default function ResumeLibraryView({
 
   return (
     <div
-      onDragEnter={(e) => { e.preventDefault(); dragCounter.current++; setDragActive(true); }}
+      onDragEnter={(e) => { if (!e.dataTransfer.types.includes('Files')) return; e.preventDefault(); dragCounter.current++; setDragActive(true); }}
       onDragOver={(e) => e.preventDefault()}
       onDragLeave={() => { dragCounter.current--; if (dragCounter.current <= 0) { setDragActive(false); dragCounter.current = 0; } }}
       onDrop={handleDrop}

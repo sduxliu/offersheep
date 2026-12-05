@@ -163,7 +163,7 @@ export default function RemindersView({ onNavigate, onOpenDetailById }: Props) {
   return (
     <div className={styles.wrap}>
       <JobMailInbox onNavigate={onNavigate} onOpenDetailById={onOpenDetailById} />
-      <ProactiveInbox representedCandidateIds={filteredInsights.filter((item) => item.candidate).map((item) => item.id)} />
+      <ProactiveInbox representedCandidateIds={insights.filter((item) => item.candidate).map((item) => item.id)} />
       {reminderCandidatesQ.isPending && <div role="status">{t("正在加载提醒")}</div>}
       {reminderCandidatesQ.isError && <div role="alert">
         {t("提醒加载失败，请重试")}

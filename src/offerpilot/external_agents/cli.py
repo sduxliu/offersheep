@@ -38,6 +38,7 @@ def configuration(
             "--connection-id",
             connection_id,
         ],
+        "env": {"PYTHONUTF8": "1"},
     }
     if target == "dsh":
         return [

@@ -77,7 +77,7 @@ export default function HaruChatWindow({ returnFocusRef, onExpand, anchorRect }:
   ));
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
-  const dialogRef = useRef<HTMLElement>(null);
+  const nearBottomRef = useRef(true);
   const closingRef = useRef(false);
   const [inboxOpen, setInboxOpen] = useState(false);
   const [imagePreviewKey, setImagePreviewKey] = useState<string>();
@@ -101,6 +101,7 @@ export default function HaruChatWindow({ returnFocusRef, onExpand, anchorRect }:
     if (composerDisabled || imageDisabledReason) return;
     setImageError(controller.imageDrafts.reference(image, imageScope, imageScopeKey));
   };
+  const dialogRef = useRef<HTMLElement>(null);
   useEffect(() => { setImageError(undefined); setImagePreviewKey(undefined); }, [imageScopeKey]);
   useEffect(() => {
     if (imagePreviewKey?.startsWith('draft:') && !imageDrafts.some((item) => `draft:${item.key}` === imagePreviewKey)) {
@@ -128,10 +129,20 @@ export default function HaruChatWindow({ returnFocusRef, onExpand, anchorRect }:
 
   useEffect(() => {
     if (surface.surface !== 'haru_chat') return;
+    const container = endRef.current?.parentElement;
+    if (!container) return;
+    const update = () => { nearBottomRef.current = container.scrollHeight - container.scrollTop - container.clientHeight <= 120; };
+    update();
+    container.addEventListener('scroll', update, { passive: true });
+    return () => container.removeEventListener('scroll', update);
+  }, [surface.surface]);
+
+  useEffect(() => {
+    if (surface.surface !== 'haru_chat' || !nearBottomRef.current) return;
     if (typeof endRef.current?.scrollIntoView === 'function') {
-      endRef.current.scrollIntoView({ block: 'nearest' });
+      endRef.current.scrollIntoView({ block: 'nearest', behavior: controller.hasStreamingAssistantContent ? 'auto' : 'smooth' });
     }
-  }, [controller.turns, controller.pending, surface.surface]);
+  }, [controller.displayTurns, controller.pending, controller.loading, controller.hasStreamingAssistantContent, surface.surface]);
 
   if (surface.surface !== 'haru_chat') return null;
   const pendingNeedsRefresh = pendingPresentationActions(controller.presentationSnapshot, controller.pending?.operation_id)?.length === 0;

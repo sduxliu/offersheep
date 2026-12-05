@@ -1,6 +1,7 @@
-import { useLocalizedValidation } from '@/components/applicationUiText';
+import { useLocalizedValidation } from './applicationUiText';
+import { localizedModal } from '@/i18n/modal';
 import { t, useLocale } from '@/i18n';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowLeftOutlined } from '@ant-design/icons';
 import { Button, Form, Input, Select, Space } from 'antd';
 import type { Application } from '@/types/application';
@@ -41,25 +42,30 @@ export default function ReviewFormDrawer({
   const [form] = Form.useForm<CreateNoteInput>();
   useLocalizedValidation(form);
   const [interviewEvents, setInterviewEvents] = useState<ScheduleEvent[]>([]);
+  const eventRequestSequence = useRef(0);
   const editing = !!note;
   const watchedEventId = Form.useWatch('application_event_id', form);
   const watchedApplicationId = Form.useWatch('application_id', form);
 
   async function loadInterviewEvents(applicationID?: number) {
-    if (!applicationID) {
-      setInterviewEvents([]);
-      return;
-    }
+    const requestSequence = ++eventRequestSequence.current;
+    setInterviewEvents([]);
+    if (!applicationID) return;
     try {
       const events = await listEvents({ application_id: applicationID, event_type: 'interview' });
-      setInterviewEvents(events.filter((event) => event.event_type === 'interview'));
+      if (requestSequence === eventRequestSequence.current) {
+        setInterviewEvents(events.filter((event) => event.event_type === 'interview'));
+      }
     } catch {
-      setInterviewEvents([]);
+      if (requestSequence === eventRequestSequence.current) setInterviewEvents([]);
     }
   }
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      eventRequestSequence.current += 1;
+      return;
+    }
 
     if (note) {
       form.setFieldsValue({
@@ -88,19 +94,20 @@ export default function ReviewFormDrawer({
       });
       void loadInterviewEvents(initialApplication.id);
     } else {
-      setInterviewEvents([]);
+      void loadInterviewEvents();
     }
   }, [open, note, initialApplication, initialEventID, form]);
 
   function handleApplicationChange(appID?: number) {
     const app = applications.find((item) => item.id === appID);
-    if (!app) return;
 
     form.setFieldsValue({
-      company: app.company_name,
-      position: app.position_name,
+      application_id: appID,
+      application_event_id: undefined,
+      company: app?.company_name ?? '',
+      position: app?.position_name ?? '',
     });
-    void loadInterviewEvents(app.id);
+    void loadInterviewEvents(appID);
   }
 
   function handleFillTranscript(text: string) {
@@ -147,9 +154,15 @@ export default function ReviewFormDrawer({
 
     const eventChanged = input.application_event_id !== note?.application_event_id;
     if (eventChanged && note?.application_event_id != null) {
-      const confirmed = window.confirm(t("解除或更换绑定的面试事件？已有 AI 建议将标记为来源已变化。"));
-      if (!confirmed) return;
       update.application_event_id = input.application_event_id ?? null;
+      localizedModal('confirm', () => ({
+        title: t("解除或更换绑定的面试事件？"),
+        content: t("已有 AI 建议将标记为来源已变化。"),
+        okText: t("确认"),
+        cancelText: t("取消"),
+        onOk: () => onSubmit(update),
+      }));
+      return;
     } else if (eventChanged && input.application_event_id != null) {
       update.application_event_id = input.application_event_id;
     }

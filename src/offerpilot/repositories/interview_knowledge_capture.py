@@ -505,6 +505,18 @@ class InterviewKnowledgeCaptureRepository:
                         content_hash=hashlib.sha256(fragment.text.encode("utf-8")).hexdigest(),
                     )
                     session.add(evidence)
+                    session.flush()
+                    session.execute(text("""
+                        INSERT INTO knowledge_evidence_fts
+                            (evidence_id, source_id, source_title, heading_path, content)
+                        VALUES (:evidence_id, :source_id, :source_title, :heading_path, :content)
+                    """), {
+                        "evidence_id": evidence.id,
+                        "source_id": source.id,
+                        "source_title": canonical_content["title"],
+                        "heading_path": fragment.path,
+                        "content": fragment.text,
+                    })
                     evidence_by_fragment[fragment.fragment_id] = evidence
                 session.flush()
             else:

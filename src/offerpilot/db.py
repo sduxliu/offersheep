@@ -98,16 +98,21 @@ def init_database(db_path: Path) -> SessionFactory:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     engine = create_engine(
         f"sqlite:///{db_path}",
-        connect_args={"check_same_thread": False},
-        pool_size=5,
-        max_overflow=0,
+        connect_args={"check_same_thread": False, "timeout": 10},
+        pool_size=8,
+        max_overflow=12,
     )
 
     @event.listens_for(engine, "connect")
     def _enable_foreign_keys(dbapi_connection, _connection_record) -> None:  # type: ignore[no-untyped-def]
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA foreign_keys = ON")
+        cursor.execute("PRAGMA busy_timeout = 10000")
+        cursor.execute("PRAGMA synchronous = NORMAL")
         cursor.close()
+
+    with engine.begin() as connection:
+        connection.exec_driver_sql("PRAGMA journal_mode = WAL")
 
     _reset_incompatible_v01_tables(engine)
     _ensure_schema_migrations(engine)
@@ -345,6 +350,7 @@ def init_database(db_path: Path) -> SessionFactory:
     _ensure_knowledge_fts(engine)
     _ensure_knowledge_integrity_constraints(engine)
     _recover_knowledge_deletions(engine, db_path.parent)
+    _backfill_knowledge_evidence_fts(engine)
     # KI-07：补齐 KnowledgeJob 持久队列所需列；旧库升级保证 attempt_token 存在，
     # 否则 lease claim 无法防迟到提交。
     knowledge_job_migrations = [
@@ -541,6 +547,29 @@ def _ensure_knowledge_fts(engine) -> None:  # type: ignore[no-untyped-def]
                 "fts_unavailable: SQLite FTS5 / trigram tokenizer not available"
             ) from exc
         raise
+
+
+def _backfill_knowledge_evidence_fts(engine: Engine) -> None:
+    with engine.begin() as conn:
+        conn.execute(text("""
+            INSERT INTO knowledge_evidence_fts (
+                evidence_id, source_id, source_title, heading_path, content
+            )
+            SELECT e.id, e.source_id,
+                   COALESCE(NULLIF(s.display_title, ''), NULLIF(s.title_hint, ''), s.main_filename),
+                   COALESCE((SELECT group_concat(value, ' / ')
+                             FROM json_each(e.heading_path_json)), ''),
+                   COALESCE(NULLIF(e.search_text, ''), e.canonical_excerpt)
+            FROM knowledge_evidence AS e
+            JOIN knowledge_sources AS s ON s.id = e.source_id
+            LEFT JOIN knowledge_evidence_fts AS f ON f.evidence_id = e.id
+            WHERE f.evidence_id IS NULL
+              AND s.lifecycle = 'active'
+              AND s.deleted_at IS NULL
+              AND e.snapshot_id = s.active_snapshot_id
+              AND (e.kind <> 'asset' OR NULLIF(e.search_text, '') IS NOT NULL)
+              AND COALESCE(NULLIF(e.search_text, ''), e.canonical_excerpt, '') <> ''
+        """))
 
 
 def _ensure_knowledge_integrity_constraints(engine) -> None:  # type: ignore[no-untyped-def]
@@ -1266,6 +1295,14 @@ def _recover_knowledge_deletions(engine, data_dir: Path) -> None:  # type: ignor
                 if "knowledge_source_briefs" in tables:
                     conn.execute(
                         text("DELETE FROM knowledge_source_briefs WHERE source_id = :sid"),
+                        {"sid": source_id},
+                    )
+                if "knowledge_brief_attempt_steps" in tables:
+                    conn.execute(
+                        text(
+                            "DELETE FROM knowledge_brief_attempt_steps WHERE attempt_id IN "
+                            "(SELECT id FROM knowledge_brief_attempts WHERE source_id = :sid)"
+                        ),
                         {"sid": source_id},
                     )
                 if "knowledge_brief_attempts" in tables:

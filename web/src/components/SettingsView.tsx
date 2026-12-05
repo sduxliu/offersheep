@@ -1,3 +1,4 @@
+import { SETTINGS_QUERY_KEY } from '@/services/chat';
 import CompanionPersonaSettings from '@/features/companionPersona/CompanionPersonaSettings';
 import CompanionLifeSettings from '@/features/companionLife/CompanionLifeSettings';
 import { liveText } from '@/i18n/liveText';
@@ -23,6 +24,7 @@ const AsrSettingsCard = lazy(() => import('./AsrSettingsCard'));
 
 interface Props {
   aiSettingsRequest?: number;
+  onAISettingsRequestConsumed?: () => void;
   pilotMascotVisible: boolean;
   onPilotMascotVisibleChange: (visible: boolean) => void;
   pilotMascotZoom?: number;
@@ -37,6 +39,7 @@ const LOG_PAGE_SIZE = 20;
 
 export default function SettingsView({
   aiSettingsRequest = 0,
+  onAISettingsRequestConsumed,
   pilotMascotVisible,
   onPilotMascotVisibleChange,
   pilotMascotZoom = 1,
@@ -55,10 +58,15 @@ export default function SettingsView({
   const [logPage, setLogPage] = useState(1);
   const [lastLogsPage, setLastLogsPage] = useState<LogsPage>();
   const [aiSettingsOpen, setAISettingsOpen] = useState(false);
-  useEffect(() => { if (aiSettingsRequest > 0) setAISettingsOpen(true); }, [aiSettingsRequest]);
+  useEffect(() => {
+    if (aiSettingsRequest > 0) {
+      setAISettingsOpen(true);
+      onAISettingsRequestConsumed?.();
+    }
+  }, [aiSettingsRequest, onAISettingsRequestConsumed]);
   const logOffset = (logPage - 1) * LOG_PAGE_SIZE;
   const settingsQuery = useQuery({
-    queryKey: ['settings-summary'],
+    queryKey: SETTINGS_QUERY_KEY,
     queryFn: getSettings,
   });
   const logsQuery = useQuery({

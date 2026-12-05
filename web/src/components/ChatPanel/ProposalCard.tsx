@@ -294,7 +294,7 @@ export default function ProposalCard({ action, loading, evidence, onConfirm, onC
           <InputNumber
             {...common}
             size="large"
-            precision={0}
+
             step={1}
             value={typeof value === 'number' && Number.isFinite(value) ? value : undefined}
             onChange={(next) =>

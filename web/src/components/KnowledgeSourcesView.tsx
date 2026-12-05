@@ -1,11 +1,10 @@
 import KnowledgeNoteManager from './KnowledgeNoteManager';
 import { liveText } from '@/i18n/liveText';
 import { t, useLocale, getLocale } from '@/i18n';
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, memo, useEffect, useRef, useState, useMemo, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import rehypeHighlight from 'rehype-highlight';
+import MarkdownRenderer, { truncateMarkdown } from '@/components/MarkdownRenderer';
+import { createApiClient } from '@/services/http';
 import {
   Alert,
   Button,
@@ -34,6 +33,7 @@ import {
   QuestionCircleOutlined,
   ReadOutlined,
   SearchOutlined,
+  CloseOutlined,
 } from '@ant-design/icons';
 import {
   archiveKnowledgeSource,
@@ -43,6 +43,7 @@ import {
   deleteKnowledgeSource,
   fetchKnowledgeSource,
   fetchKnowledgeSourceBrief,
+  fetchKnowledgeSourceAssets,
   fetchKnowledgeSourceContent,
   fetchKnowledgeSourceEvidence,
   fetchKnowledgeSourceJobs,
@@ -66,10 +67,12 @@ import type {
   KnowledgeSourceBrief,
   KnowledgeSourceBriefResponse,
   KnowledgeSourceJobsResponse,
+  KnowledgeSourceAsset,
 } from '@/types/knowledge';
 import {
   projectExternalReferences,
 } from '@/features/materialSurfaces/materialClassification';
+const http = createApiClient({ baseURL: '/api', timeout: 130000 });
 
 const { Paragraph, Text, Title } = Typography;
 
@@ -213,8 +216,7 @@ function normalizeHeadingPath(record: SafeRecord): { readonly value: readonly st
 function boundedText(value: unknown, fallback = '', limit = MAX_SUMMARY_LENGTH): string {
   if (typeof value !== 'string') return fallback;
   const normalized = value.trim();
-  if (!normalized) return fallback;
-  return normalized.length <= limit ? normalized : `${normalized.slice(0, limit)}…`;
+  return normalized ? truncateMarkdown(normalized, limit) : fallback;
 }
 
 function safePositiveId(value: unknown): number | null {
@@ -613,7 +615,6 @@ export default function KnowledgeSourcesView() {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [bundleOpen, setBundleOpen] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
   const [activeSearch, setActiveSearch] = useState('');
 
   const uploadMutation = useMutation({
@@ -689,8 +690,8 @@ export default function KnowledgeSourcesView() {
 
   const searchMutation = useMutation({
     mutationFn: (query: string) => searchKnowledgeEvidence(query, { limit: 20 }),
-    onSuccess: (data) => {
-      setActiveSearch(boundedText(safeRead(data, 'query'), searchQuery, 120));
+    onSuccess: (data, query) => {
+      setActiveSearch(boundedText(safeRead(data, 'query'), query, 120));
     },
   });
 
@@ -700,12 +701,12 @@ export default function KnowledgeSourcesView() {
     || searchMutation.isError
     || (searchMutation.data !== undefined && searchProjection.unavailable);
 
-  const handleSearch = () => {
-    if (!searchQuery.trim()) {
+  const handleSearch = (query: string) => {
+    if (!query.trim()) {
       message.warning(liveText(() => t("请输入搜索关键词")));
       return;
     }
-    searchMutation.mutate(searchQuery);
+    searchMutation.mutate(query);
   };
 
   return (
@@ -742,19 +743,7 @@ export default function KnowledgeSourcesView() {
           <Button icon={<FormOutlined />} onClick={() => setPasteOpen(true)}>
             {t("粘贴正文")}</Button>
           <span className="knowledge-toolbar-spacer" />
-          <div className="knowledge-sources-search">
-            <Input
-              placeholder={t("搜索资料内容（中文/英文关键词）")}
-              className="knowledge-sources-search-input"
-              style={{ width: 'min(320px, 100%)' }}
-              value={searchQuery}
-              onChange={(event) => setSearchQuery(event.target.value)}
-              onPressEnter={handleSearch}
-              prefix={<SearchOutlined />}
-            />
-            <Button onClick={handleSearch} loading={searchMutation.isPending}>
-              {t("搜索")}</Button>
-          </div>
+          <KnowledgeSearchInput loading={searchMutation.isPending} onSearch={handleSearch} />
           <Space size={6} align="center">
             <Switch
               checked={includeArchived}
@@ -770,8 +759,15 @@ export default function KnowledgeSourcesView() {
             query={activeSearch}
             hits={searchHits.filter((hit) => externalSourceIds.has(hit.source_id))}
             unavailable={searchResponseUnavailable}
+            onClear={() => {
+              searchMutation.reset();
+              setActiveSearch('');
+            }}
+            onClose={() => {
+              searchMutation.reset();
+              setActiveSearch('');
+            }}
             onPick={(sourceId, evidenceId) => {
-              // Search can outlive the detail cache populated during extraction.
               void queryClient.invalidateQueries({ queryKey: ['knowledge', 'source', sourceId] });
               setSelectedSourceId(sourceId);
               setHighlightEvidenceId(evidenceId);
@@ -942,6 +938,7 @@ function SourceDetailPanel({
   }
   return (
     <SourceDetailContent
+      key={sourceId}
       sourceId={sourceId}
       highlightEvidenceId={highlightEvidenceId}
       onHighlightConsumed={onHighlightConsumed}
@@ -982,6 +979,14 @@ function SourceDetailContent({
     queryKey: ['knowledge', 'source', sourceId, 'content'],
     queryFn: () => fetchKnowledgeSourceContent(sourceId),
   });
+  const assetsQuery = useQuery({
+    queryKey: ['knowledge', 'source', sourceId, 'assets'],
+    queryFn: () => fetchKnowledgeSourceAssets(sourceId),
+  });
+  const evidenceProjection = useMemo(
+    () => normalizeEvidencePage(evidenceQuery.data, sourceId),
+    [evidenceQuery.data, sourceId],
+  );
   const extractionStatus = safeRead(sourceQuery.data, 'extraction_status');
   const snapshotId = safeRead(sourceQuery.data, 'active_snapshot_id');
   const previousExtraction = useRef<{ sourceId: number; status: unknown; snapshotId: unknown } | null>(null);
@@ -1164,7 +1169,6 @@ function SourceDetailContent({
       </div>
     );
   }
-  const evidenceProjection = normalizeEvidencePage(evidenceQuery.data, sourceId);
   const originProjection = normalizeOriginProjection(safeRead(jobsQuery.data, 'origins'), sourceId);
   const jobProjection = normalizeJobProjection(safeRead(jobsQuery.data, 'jobs'), sourceId);
   const safeOrigins = originProjection.items;
@@ -1316,6 +1320,7 @@ function SourceDetailContent({
               <OriginalMarkdownBlock
                 sourceId={sourceId}
                 content={safeContent}
+                assets={assetsQuery.data?.items ?? []}
                 loading={contentQuery.isLoading}
                 error={contentQuery.isError || contentMalformed}
               />
@@ -2183,18 +2188,46 @@ function EvidenceBlock({
   );
 }
 
-function OriginalMarkdownBlock({
-  sourceId,
-  content,
-  loading,
-  error,
-}: {
+function OriginalMarkdownBlock({ sourceId, content, assets, loading, error }: {
   sourceId: number;
   content: string | undefined;
+  assets: KnowledgeSourceAsset[];
   loading: boolean;
   error: boolean;
 }) {
   useLocale();
+  const [renderedContent, setRenderedContent] = useState(content ?? '');
+  useEffect(() => {
+    if (content === undefined || assets.length === 0) {
+      setRenderedContent(content ?? '');
+      return;
+    }
+    const refs = new Map<string, KnowledgeSourceAsset>();
+    const imagePattern = /!\[([^\]]*)\]\(([^)]+)\)/g;
+    for (const match of content.matchAll(imagePattern)) {
+      const rawPath = match[2].split(/[?#]/, 1)[0].replace(/\\/g, '/');
+      const filename = rawPath.split('/').pop();
+      const asset = assets.find((candidate) => candidate.logical_name === rawPath || candidate.relative_path === rawPath || candidate.relative_path.split('/').pop() === filename);
+      if (asset) refs.set(match[2], asset);
+    }
+    let active = true;
+    const urls = new Map<string, string>();
+    void Promise.allSettled([...refs].map(async ([path, asset]) => {
+      const { data } = await http.get<Blob>(`/knowledge/sources/${sourceId}/assets/${asset.id}/content`, { responseType: 'blob' });
+      if (!active) return;
+      urls.set(path, URL.createObjectURL(data));
+    })).then(() => {
+      if (!active) {
+        urls.forEach(URL.revokeObjectURL);
+        return;
+      }
+      setRenderedContent(content.replace(imagePattern, (whole, alt: string, path: string) => {
+        const url = urls.get(path);
+        return url ? `![${alt}](${url})` : whole;
+      }));
+    });
+    return () => { active = false; urls.forEach(URL.revokeObjectURL); };
+  }, [sourceId, content, assets]);
   if (loading) {
     return <Spin />;
   }
@@ -2212,28 +2245,18 @@ function OriginalMarkdownBlock({
     <div className="knowledge-original-markdown">
       <div className="knowledge-original-markdown-toolbar">
         <Text type="secondary">{t("以下为资料正文预览，过长内容会缩略显示。")}</Text>
-        <Button size="small" href={buildKnowledgeSourceContentUrl(sourceId)} target="_blank">
+        <Button size="small" onClick={() => void downloadKnowledgeFile(buildKnowledgeSourceContentUrl(sourceId), 'source.md')}>
           {t("下载原件")}</Button>
       </div>
-      <MarkdownContent content={content} />
+      <MarkdownContent content={renderedContent} />
     </div>
   );
 }
 
-function MarkdownContent({ content }: { content: string }) {
-  useLocale();
+const MarkdownContent = memo(function MarkdownContent({ content }: { content: string }) {
   const safeContent = boundedText(content, t("内容暂时不可用"), MAX_DETAIL_LENGTH);
-  return (
-    <div className="knowledge-markdown">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={[[rehypeHighlight, { detect: true, ignoreMissing: true }]]}
-      >
-        {safeContent}
-      </ReactMarkdown>
-    </div>
-  );
-}
+  return <div className="knowledge-markdown"><MarkdownRenderer>{safeContent}</MarkdownRenderer></div>;
+});
 
 function AssetEvidenceView({
   sourceId,
@@ -2244,21 +2267,46 @@ function AssetEvidenceView({
   assetId: number;
   alt: string;
 }) {
-  useLocale();
-  const url = buildKnowledgeAssetContentUrl(sourceId, assetId);
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let objectUrl: string | null = null;
+    let active = true;
+    setImageUrl(null);
+    void http.get<Blob>(`/knowledge/sources/${sourceId}/assets/${assetId}/content`, { responseType: 'blob' })
+      .then(({ data }) => {
+        if (!active) return;
+        objectUrl = URL.createObjectURL(data);
+        setImageUrl(objectUrl);
+      })
+      .catch(() => {
+        if (active) setImageUrl(null);
+      });
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [sourceId, assetId]);
   return (
     <Space direction="vertical" size={4} style={{ width: '100%' }}>
-      {/* eslint-disable-next-line jsx-a11y/alt-text */}
-      <img
-        src={url}
-        alt={alt || t("图文资料附件")}
-        loading="lazy"
-        className="knowledge-evidence-asset"
-      />
-      <Button size="small" href={url} target="_blank" rel="noopener noreferrer">
+      {imageUrl ? <img src={imageUrl} alt={alt || t("图文资料附件")} loading="lazy" className="knowledge-evidence-asset" /> : null}
+      <Button size="small" onClick={() => void downloadKnowledgeFile(buildKnowledgeAssetContentUrl(sourceId, assetId), `${assetId}`)}>
         {t("下载原图")}</Button>
     </Space>
   );
+}
+
+async function downloadKnowledgeFile(path: string, filename: string): Promise<void> {
+  try {
+    const { data } = await http.get<Blob>(path.replace(/^\/api/, ''), { responseType: 'blob' });
+    const objectUrl = URL.createObjectURL(data);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  } catch {
+    message.error(liveText(() => t("下载失败，请稍后重试")));
+  }
 }
 
 function JobsBlock({
@@ -2364,21 +2412,39 @@ function isJobCancellable(job: KnowledgeJob): boolean {
   return !job.canceled && job.status !== 'succeeded' && job.status !== 'failed' && job.status !== 'canceled';
 }
 
-function SearchResultsPanel({
-  query,
-  hits,
-  unavailable,
-  onPick,
-}: {
+function KnowledgeSearchInput({ loading, onSearch }: { loading: boolean; onSearch: (query: string) => void }) {
+  useLocale();
+  const [query, setQuery] = useState('');
+  return (
+    <div className="knowledge-sources-search">
+      <Input
+        placeholder={t("搜索资料内容（中文/英文关键词）")}
+        className="knowledge-sources-search-input"
+        style={{ width: 'min(320px, 100%)' }}
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        onPressEnter={() => onSearch(query)}
+        prefix={<SearchOutlined />}
+      />
+      <Button onClick={() => onSearch(query)} loading={loading}>{t("搜索")}</Button>
+    </div>
+  );
+}
+
+function SearchResultsPanel({ query, hits, unavailable, onPick, onClear, onClose }: {
   query: string;
   hits: import('@/types/knowledge').KnowledgeEvidenceSearchHit[];
   unavailable: boolean;
   onPick: (sourceId: number, evidenceId: string) => void;
+  onClear: () => void;
+  onClose: () => void;
 }) {
   useLocale();
+  const actions = <Space size={4}><Button size="small" onClick={onClear}>{t("清除搜索")}</Button><Button size="small" icon={<CloseOutlined />} aria-label={t("关闭搜索结果")} onClick={onClose} /></Space>;
   if (!hits.length && unavailable) {
     return (
       <Alert
+        action={actions}
         type="warning"
         showIcon
         message={t("搜索结果暂时不可用")}
@@ -2389,6 +2455,7 @@ function SearchResultsPanel({
   if (!hits.length) {
     return (
       <Alert
+        action={actions}
         type="info"
         showIcon
         message={t("未匹配资料内容：{query}", { query: query })}
@@ -2400,6 +2467,7 @@ function SearchResultsPanel({
     <Alert
       type="success"
       showIcon
+      action={actions}
       message={t("命中 {length} 条资料内容：{query}", { length: hits.length, query: query })}
       description={
         <>
@@ -2452,6 +2520,12 @@ function UploadModal({
   useLocale();
   const [fileList, setFileList] = useState<UploadFile[]>([]);
   const [titleHint, setTitleHint] = useState('');
+  useEffect(() => {
+    if (!open) {
+      setFileList([]);
+      setTitleHint('');
+    }
+  }, [open]);
   const pickedFile = fileList[0]?.originFileObj as File | undefined;
 
   const handleUpload = () => {
@@ -2515,6 +2589,13 @@ function BundleModal({
   const [mainFileList, setMainFileList] = useState<UploadFile[]>([]);
   const [assetFileList, setAssetFileList] = useState<UploadFile[]>([]);
   const [titleHint, setTitleHint] = useState('');
+  useEffect(() => {
+    if (!open) {
+      setMainFileList([]);
+      setAssetFileList([]);
+      setTitleHint('');
+    }
+  }, [open]);
 
   const mainFile = mainFileList[0]?.originFileObj as File | undefined;
   const assetFiles = assetFileList
@@ -2615,6 +2696,13 @@ function PasteModal({
   const [paste, setPaste] = useState('');
   const [titleHint, setTitleHint] = useState('');
   const [originUrl, setOriginUrl] = useState('');
+  useEffect(() => {
+    if (!open) {
+      setPaste('');
+      setTitleHint('');
+      setOriginUrl('');
+    }
+  }, [open]);
 
   const handleSubmit = () => {
     if (!paste.trim()) {

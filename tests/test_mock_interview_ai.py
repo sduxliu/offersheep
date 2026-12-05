@@ -80,6 +80,20 @@ def _valid_question():
         '"evidence_ids":["ev_003"]}'
     )
 
+def test_answered_question_replay_does_not_claim_provider_again(tmp_path):
+    from offerpilot.db import init_database
+    from offerpilot.repositories.mock_interviews import MockInterviewRepository
+    from tests.test_mock_interview_repository import _seed, _start_ready
+
+    factory = init_database(tmp_path / "data.db")
+    app_id, event_id, _, resume_id, _ = _seed(factory)
+    repo = MockInterviewRepository(factory)
+    started = _start_ready(repo, app_id, event_id, resume_id, "JD", None, "attempt", "q1")
+    repo.submit_answer(started.attempt.id, 1, "answer", "a1")
+
+    replay = repo.claim_question(started.attempt.id, 1, "q1")
+
+    assert replay is None
 
 def test_structural_evidence_error_is_repaired_once():
     model = _QuestionRepairModel([

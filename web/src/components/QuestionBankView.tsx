@@ -1,3 +1,4 @@
+import MarkdownRenderer from '@/components/MarkdownRenderer';
 import { liveText } from '@/i18n/liveText';
 import { useLocalizedValidation } from '@/components/applicationUiText';
 import { t, useLocale } from '@/i18n';
@@ -5,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Button,
+  Alert,
   Empty,
   Form,
   Input,
@@ -107,15 +109,17 @@ export default function QuestionBankView({
         />
       </div>
 
-      <section hidden={tab !== 'question_bank'} aria-label={t("题库模式")}><BankTab /></section>
-      <section hidden={tab !== 'review'} aria-label={t("今日复习模式")}><PracticeTab /></section>
+      <section hidden={tab !== 'question_bank'} aria-label={t("题库模式")}><BankTab focusId={focusId} onFocus={() => setTab('question_bank')} /></section>
+      <section hidden={tab !== 'review'} aria-label={t("今日复习模式")}><PracticeTab active={tab === 'review'} /></section>
     </div>
   );
 }
 
 /* ----------------------------- 题库 tab ----------------------------- */
 
-function BankTab() {
+const EMPTY_QUESTIONS: Question[] = [];
+
+function BankTab({ focusId, onFocus }: { focusId?: number; onFocus: () => void }) {
   const locale = useLocale();
   const qc = useQueryClient();
   const [status, setStatus] = useState<QuestionStatus | 'all'>('all');
@@ -125,6 +129,9 @@ function BankTab() {
   const [editing, setEditing] = useState<Question | null>(null);
   const [manualOpen, setManualOpen] = useState(false);
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
+  const cardRefs = useRef(new Map<number, HTMLDivElement>());
+  const handledFocusIdRef = useRef<number | undefined>(undefined);
+  const scrolledFocusIdRef = useRef<number | undefined>(undefined);
 
   const filter = useMemo(
     () => ({
@@ -134,7 +141,7 @@ function BankTab() {
     [status, difficulty],
   );
 
-  const { data: questions = [], isLoading } = useQuery({
+  const { data: questions = EMPTY_QUESTIONS, isLoading, isError, refetch } = useQuery({
     queryKey: ['questions', filter],
     queryFn: () => listQuestions(filter),
   });
@@ -144,11 +151,35 @@ function BankTab() {
     if (!term) return questions;
     return questions.filter(
       (q) =>
-        q.question.toLowerCase().includes(term) ||
-        q.category.toLowerCase().includes(term) ||
-        q.tags.some((t) => t.toLowerCase().includes(term)),
+        String(q.id).includes(term) || q.question.toLowerCase().includes(term) ||
+        q.category.toLowerCase().includes(term) || q.tags.some((t) => t.toLowerCase().includes(term)),
     );
   }, [questions, search]);
+  useEffect(() => {
+    if (!focusId) {
+      handledFocusIdRef.current = undefined;
+      scrolledFocusIdRef.current = undefined;
+      return;
+    }
+    if (handledFocusIdRef.current !== focusId) {
+      handledFocusIdRef.current = focusId;
+      onFocus();
+      setStatus('all');
+      setDifficulty('all');
+      setSearch(String(focusId));
+      setExpanded((current) => (current.has(focusId) ? current : new Set(current).add(focusId)));
+    }
+    if (scrolledFocusIdRef.current === focusId) return;
+    if (!questions.some((question) => question.id === focusId)) return;
+    scrolledFocusIdRef.current = focusId;
+    const timer = window.setTimeout(() => {
+      const target = cardRefs.current.get(focusId);
+      if (typeof target?.scrollIntoView === 'function') {
+        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [focusId, onFocus, questions]);
 
   const delMutation = useMutation({
     mutationFn: (id: number) => deleteQuestion(id),
@@ -217,6 +248,7 @@ function BankTab() {
         />
       </div>
 
+      {isError ? <Alert type="error" showIcon message={t("题库读取失败")} action={<Button size="small" onClick={() => void refetch()}>{t("重试")}</Button>} /> : null}
       {isLoading ? (
         <Space direction="vertical" size={10} style={{ width: '100%' }}>
           {[0, 1, 2].map((i) => (
@@ -246,8 +278,9 @@ function BankTab() {
       ) : (
         <div className={styles.qList}>
           {visible.map((q) => (
-            <div key={q.id} className={styles.qCard}>
+            <div key={q.id} ref={(element) => { if (element) cardRefs.current.set(q.id, element); else cardRefs.current.delete(q.id); }} className={styles.qCard}>
               <div className={styles.qMeta}>
+                <Tag>#{q.id}</Tag>
                 {q.category && <Tag color="purple">{q.category}</Tag>}
                 <Tag color={DIFFICULTY_META[q.difficulty].color}>
                   {DIFFICULTY_META[q.difficulty].label}
@@ -295,7 +328,7 @@ function BankTab() {
                 {q.question}
               </div>
               {expanded.has(q.id) && q.reference_answer && (
-                <div className={styles.qAnswer}>{q.reference_answer}</div>
+                <div className={styles.qAnswer}><MarkdownRenderer compact content={q.reference_answer} /></div>
               )}
               {expanded.has(q.id) && !q.reference_answer && (
                 <div className={styles.qAnswer} style={{ color: 'var(--op-muted)' }}>
@@ -493,7 +526,7 @@ function QuestionFormModal({
 
 /* ----------------------------- 刷题打卡 tab ----------------------------- */
 
-function PracticeTab() {
+function PracticeTab({ active }: { active: boolean }) {
   useLocale();
   const qc = useQueryClient();
   const [revealed, setRevealed] = useState(false);
@@ -528,21 +561,23 @@ function PracticeTab() {
 
   // Keyboard shortcuts: space reveals, 1/2/3 rate.
   useEffect(() => {
+    if (!active) return;
     const onKey = (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement;
-      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) return;
+      const el = e.target as HTMLElement | null;
+      if (el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(el.tagName))) return;
+      if ([...document.querySelectorAll<HTMLElement>('.ant-modal-wrap, .ant-drawer-open')].some((overlay) => window.getComputedStyle(overlay).display !== 'none' && window.getComputedStyle(overlay).visibility !== 'hidden')) return;
       if (!current) return;
       if (!revealed && (e.key === ' ' || e.key === 'Enter')) {
         e.preventDefault();
         setRevealed(true);
-      } else if (revealed && (e.key === '1' || e.key === '2' || e.key === '3')) {
+      } else if (revealed && ['1', '2', '3'].includes(e.key)) {
         e.preventDefault();
         rate(Number(e.key) as ReviewRating);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  });
+  }, [active, current, revealed, reviewMutation.isPending]);
 
   const sessionTotal = doneToday + due.length;
   const progress = sessionTotal > 0 ? Math.round((doneToday / sessionTotal) * 100) : 0;

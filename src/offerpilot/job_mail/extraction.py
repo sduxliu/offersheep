@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email import policy
 from email.parser import BytesParser
 from email.utils import parseaddr
@@ -74,21 +74,35 @@ def parse_mail(raw: bytes, *, uid: int, uidvalidity: str, folder: str,
     if len(raw) > MAX_RAW_BYTES:
         raise MailRejected("message_too_large")
     message = BytesParser(policy=policy.default).parsebytes(raw)
-    part = message.get_body(preferencelist=("plain", "html"))
-    content = ""
-    is_html = False
-    if part is not None and part.get_content_disposition() != "attachment":
+    plain = message.get_body(preferencelist=("plain",))
+    html_part = message.get_body(preferencelist=("html",))
+
+    def decode(part: Any) -> str:
+        payload = part.get_payload(decode=True)
+        if not isinstance(payload, bytes):
+            return str(part.get_content())
+        charset = part.get_content_charset() or "utf-8"
+        if charset.lower().replace("_", "-") in {"gb2312", "gbk", "x-gbk"}:
+            charset = "gb18030"
         try:
-            content = str(part.get_content())
+            return payload.decode(charset)
         except (LookupError, UnicodeError):
-            raise MailRejected("invalid_encoding") from None
-        is_html = part.get_content_type() == "text/html"
-    body, truncated = clean_text(content, html=is_html)
+            for fallback in ("utf-8", "gb18030"):
+                try:
+                    return payload.decode(fallback)
+                except (LookupError, UnicodeError):
+                    continue
+            return payload.decode("utf-8", errors="replace")
+
+    content = decode(plain) if plain is not None and plain.get_content_disposition() != "attachment" else ""
+    body, truncated = clean_text(content)
+    placeholder = re.search(r"请使用.{0,12}(?:HTML|html).{0,12}客户端查看|请切换.{0,12}(?:HTML|html)", body)
+    if (not body or len(body) <= 12 or placeholder) and html_part is not None and html_part.get_content_disposition() != "attachment":
+        body, html_truncated = clean_text(decode(html_part), html=True)
+        truncated = truncated or html_truncated
     sender = parseaddr(str(message.get("From", "")))[1][:320]
     subject = str(message.get("Subject", ""))[:500]
     message_id = str(message.get("Message-ID", ""))[:500].strip()
-    # Message-ID alone is spoofable and can be reused. Including exact canonical
-    # content prevents template/semantic merges, while permitting folder moves.
     digest = hashlib.sha256("\0".join((message_id, sender, subject, body)).encode()).hexdigest()
     return ParsedMail(uid, uidvalidity, folder, message_id,
                       received_at.astimezone(timezone.utc).isoformat(), sender,
@@ -122,21 +136,20 @@ def _label(text: str, label: str) -> str:
 
 
 def recognize(mail: ParsedMail) -> list[Candidate]:
-    """Return evidence, never executable model/tool output or implied approval.
-
-    Recognize categories in natural notices. Only explicit ISO dates including
-    timezone are machine-filled; dates without a timezone, relative dates,
-    multiple appointments and forwarded chains require the user to fill fields.
-    """
-    text = mail.subject + "\n" + mail.body_text
-    if not re.search(r"面试|笔试|测评|录用|offer|interview|assessment", text, re.I):
+    """Return evidence, never executable model/tool output or implied approval."""
+    original = mail.subject + "\n" + mail.body_text
+    if not re.search(r"面试|笔试|测评|录用|offer|interview|assessment", original, re.I):
         return []
-    event_type = "interview"
-    subtype = ""
-    if re.search(r"测评|assessment", text, re.I):
-        event_type, subtype = "written_test", "assessment"
-    elif re.search(r"笔试", text):
-        event_type = "written_test"
+    filtered_body = re.sub(
+        r"如需.{0,12}(?:取消|改期).{0,12}(?:联系|通知)[^\n。；;]*|取消订阅|请勿转发|开始之前调试设备",
+        "", mail.body_text, flags=re.I)
+    text = mail.subject + "\n" + filtered_body
+    event_type, subtype = "interview", ""
+    if not re.search(r"面试|interview", mail.subject, re.I):
+        if re.search(r"测评|assessment", text, re.I):
+            event_type, subtype = "written_test", "assessment"
+        elif re.search(r"笔试", text):
+            event_type = "written_test"
     action = "create_event"
     reason = "请核对邮件依据并选择目标投递；规则提取不验证发件身份。"
     mode = "fixed"
@@ -154,15 +167,53 @@ def recognize(mail: ParsedMail) -> list[Candidate]:
         mode, action = "window", "manual_only"
     elif re.search(r"另行通知|待定|to be confirmed", text, re.I):
         mode, action = "unknown", "manual_only"
-    dates = re.findall(r"\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})\b", text)
+    date_pattern = re.compile(
+        r"\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})\b"
+        r"|\d{4}年\d{1,2}月\d{1,2}日\s*(?:上午|下午|晚上)?\s*\d{1,2}:\d{2}(?:\s*[-~至到]\s*\d{1,2}:\d{2})?"
+        r"|\d{4}/\d{1,2}/\d{1,2}\s*(?:上午|下午|晚上)?\s*\d{1,2}:\d{2}(?:\s*[-~至到]\s*\d{1,2}:\d{2})?"
+        r"|\d{4}-\d{1,2}-\d{1,2}\s*(?:上午|下午|晚上)?\s*\d{1,2}:\d{2}(?:\s*[-~至到]\s*\d{1,2}:\d{2})?"
+    )
+    dates = date_pattern.findall(text)
     scheduled = None
     if len(dates) == 1 and mode == "fixed":
         try:
-            scheduled = datetime.fromisoformat(dates[0].replace("Z", "+00:00")).isoformat()
+            value = dates[0]
+            if "T" in value:
+                parsed_date = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            else:
+                cn_match = re.match(
+                    r"(\d{4})[年/-](\d{1,2})[月/-](\d{1,2})日?\s*(上午|下午|晚上)?\s*(\d{1,2}):(\d{2})",
+                    value,
+                )
+                if cn_match is None:
+                    raise ValueError("invalid datetime")
+                year = int(cn_match.group(1))
+                month = int(cn_match.group(2))
+                day = int(cn_match.group(3))
+                period = cn_match.group(4)
+                hour = int(cn_match.group(5))
+                minute = int(cn_match.group(6))
+                if period == "上午":
+                    if hour == 12:
+                        hour = 0
+                elif period in {"下午", "晚上"} and hour < 12:
+                    hour += 12
+                # Chinese recruiting notices without offsets are interpreted in UTC+08:00.
+                parsed_date = datetime(year, month, day, hour, minute, tzinfo=timezone(timedelta(hours=8)))
+            scheduled = parsed_date.isoformat()
         except ValueError:
             pass
-    duration = re.search(r"(?:时长|持续|duration)\s*[:：]?\s*(\d{1,4})\s*(?:分钟|minutes|min)", text, re.I)
-    minutes = int(duration.group(1)) if duration else None
+    duration = re.search(r"(?:时长|持续|duration)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(?:小时|个小时|hours?|h)", text, re.I)
+    minutes = round(float(duration.group(1)) * 60) if duration else None
+    if minutes is None:
+        duration = re.search(r"(?:时长|持续|duration)\s*[:：]?\s*(\d{1,4})\s*(?:分钟|minutes|min)", text, re.I)
+        minutes = int(duration.group(1)) if duration else None
+    if minutes is None and dates:
+        time_range = re.search(r"(\d{1,2}:\d{2})\s*[-~至到]\s*(\d{1,2}:\d{2})", dates[0])
+        if time_range:
+            start_hour, start_minute = map(int, time_range.group(1).split(":"))
+            end_hour, end_minute = map(int, time_range.group(2).split(":"))
+            minutes = end_hour * 60 + end_minute - start_hour * 60 - start_minute
     if minutes is not None and not 0 < minutes <= 1440:
         minutes = None
     evidence: dict[str, str] = ({"notice": mail.body_text[:3000]} if mail.body_text else {})
@@ -178,5 +229,5 @@ def recognize(mail: ParsedMail) -> list[Candidate]:
     if action == "manual_only" and mode == "fixed" and scheduled is None:
         mode = "unknown"
     return [Candidate(action, event_type, subtype, mode, scheduled, minutes,
-                      _label(text, "地点|location"), _label(text, "公司|company"),
-                      _label(text, "岗位|position"), evidence, reason)]
+                      _label(text, "地点|会议地址|会议链接|location"), _label(text, "公司|company"),
+                      _label(text, "岗位|应聘岗位|面试岗位|position"), evidence, reason)]

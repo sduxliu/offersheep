@@ -13,7 +13,7 @@ import re
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from offerpilot.models import (
@@ -52,7 +52,7 @@ def reminder_source(session: Session, application_id: int, event_id: int | None,
         return None
     if kind == "stale_application" and (event_id is not None or app.status not in STALE_STATUSES):
         return None
-    if kind not in {"stale_application", "deadline", "review", "interview_preparation", "interview_draft"}:
+    if kind not in {"stale_application", "deadline", "review", "interview_preparation", "interview_draft", "event_reminder"}:
         return None
     if kind != "stale_application" and event_id is None:
         return None
@@ -66,6 +66,9 @@ def reminder_source(session: Session, application_id: int, event_id: int | None,
             if event.event_type != "interview" or event.status != "done":
                 return None
             if session.scalar(select(InterviewNote.id).where(InterviewNote.application_event_id == event.id).limit(1)):
+                return None
+        elif kind == "event_reminder":
+            if event.status != "todo" or event.event_type not in DISPLAY_ONLY_EVENT_TYPES or event.remind_at is None:
                 return None
         elif event.status != "todo" or event.event_type != ("deadline" if kind == "deadline" else "interview"):
             return None
@@ -131,9 +134,9 @@ def source_candidate(session: Session, application_id: int, event_id: int | None
         if kind == "review":
             display_from, display_until, delivery, expires = due, due + DAY, due, due + DAY
         else:
-            display_from, display_until = due - 3 * DAY, due
             delivery = timestamp(datetime.fromisoformat(value["remind_at"])) if value["remind_at"] else due - DAY
-            expires = due
+            display_from = min(due - 3 * DAY, delivery) if kind == "event_reminder" else due - 3 * DAY
+            display_until, expires = due, due
     return ReminderCandidate(id=identity["candidate_id"], subject_type=identity["subject_type"],
         subject_id=identity["subject_id"], reason_code=identity["reason_code"], source_revision=digest,
         application_id=application_id, event_id=event_id, offer_id=None,
@@ -201,11 +204,17 @@ def list_display_candidates(session: Session, now: float, timezone_name: str) ->
     candidates: list[ReminderCandidate | None] = []
     for event in session.scalars(select(ApplicationEvent).where(
         ApplicationEvent.event_type.in_(("interview", "deadline", *DISPLAY_ONLY_EVENT_TYPES)),
-        ApplicationEvent.scheduled_at >= datetime.fromtimestamp(now - DAY, timezone.utc),
-        ApplicationEvent.scheduled_at <= datetime.fromtimestamp(now + 3 * DAY, timezone.utc))
+        or_(
+            and_(ApplicationEvent.scheduled_at >= datetime.fromtimestamp(now - DAY, timezone.utc),
+                 ApplicationEvent.scheduled_at <= datetime.fromtimestamp(now + 3 * DAY, timezone.utc)),
+            and_(ApplicationEvent.remind_at >= datetime.fromtimestamp(now - DAY, timezone.utc),
+                 ApplicationEvent.remind_at <= datetime.fromtimestamp(now + 3 * DAY, timezone.utc)),
+        ))
         .order_by(ApplicationEvent.id)):
         if event.event_type in DISPLAY_ONLY_EVENT_TYPES:
             candidates.append(upcoming_event_candidate(session, event))
+            if event.remind_at is not None:
+                candidates.append(source_candidate(session, event.application_id, event.id, "event_reminder", now))
             continue
         kind = "deadline" if event.event_type == "deadline" else "review" if event.status == "done" else "interview_preparation"
         candidates.append(source_candidate(session, event.application_id, event.id, kind, now))

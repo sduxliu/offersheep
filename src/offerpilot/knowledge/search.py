@@ -38,57 +38,36 @@ class ParsedQuery:
 
 
 _FTS_SPECIAL_CHARS = re.compile(r'["\*\(\)\+:]+')
-_ASCII_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_]+(?:[-./][A-Za-z0-9_]+)*")
-_CJK_PATTERN = re.compile(
-    "[㐀-鿿豈-﫿぀-ヿ가-힯]"
-)
+_ASCII_TOKEN_PATTERN = re.compile(r"(?:\.NET|C\+\+|C#|[A-Za-z0-9_]+(?:[-./][A-Za-z0-9_]+)*)", re.IGNORECASE)
+_CJK_PATTERN = re.compile("[㐀-鿿豈-﫿぀-ヿ가-힯]")
 _SUBSTRING_MAX_LEN = 64
+_MAX_QUERY_CHARS = 500
+_MAX_FTS_CLAUSES = 64
 
 
 def parse_query(raw: str) -> ParsedQuery:
-    stripped = (raw or "").strip()
+    original = raw or ""
+    stripped = original[:_MAX_QUERY_CHARS].strip()
     if not stripped:
-        return ParsedQuery(mode="empty", original=raw or "")
+        return ParsedQuery(mode="empty", original=original)
 
     ascii_tokens = _extract_ascii_tokens(stripped)
-    cjk_grams = _extract_cjk_trigrams(stripped)
+    cjk_runs = re.findall(r"[㐀-鿿豈-﫿぀-ヿ가-힯]+", stripped)
+    cjk_terms = _extract_cjk_trigrams(stripped)
+    short_terms = [token for token in ascii_tokens if len(token) <= 2 or token.upper() in {"C++", "C#", ".NET"}]
+    short_terms.extend(run for run in cjk_runs if len(run) <= 2)
+    terms = list(dict.fromkeys((*ascii_tokens, *cjk_terms, *short_terms)))[:_MAX_FTS_CLAUSES]
+    if not terms:
+        return ParsedQuery(mode="substring", terms=(stripped[:_SUBSTRING_MAX_LEN],), original=original)
 
-    if not ascii_tokens and not cjk_grams:
-        # 纯标点或不可识别字符：走有界 substring，长度被截断
-        return ParsedQuery(
-            mode="substring",
-            terms=(stripped[:_SUBSTRING_MAX_LEN],),
-            original=raw or "",
-        )
-
-    # Spec §15：少于 3 字符查询使用有上限的精确/子串回退，避免全库无界扫描。
-    # ASCII 单 token < 3 字符也走 LIKE（如 "AI"、"Go"）。
-    if len(stripped) < 3:
-        return ParsedQuery(
-            mode="substring",
-            terms=(stripped[:_SUBSTRING_MAX_LEN],),
-            original=raw or "",
-        )
-    if len(ascii_tokens) == 1 and len(ascii_tokens[0]) < 3 and not cjk_grams:
-        return ParsedQuery(
-            mode="substring",
-            terms=(ascii_tokens[0],),
-            original=raw or "",
-        )
-
-    match_expr = _build_match_expr(ascii_tokens, cjk_grams)
+    fts_ascii = [token for token in ascii_tokens if len(token) >= 3 and token.upper() not in {"C++", "C#", ".NET"}]
+    fts_cjk = cjk_terms
+    match_expr = _build_match_expr(fts_ascii, fts_cjk)
     if not match_expr:
-        return ParsedQuery(
-            mode="substring",
-            terms=(stripped[:_SUBSTRING_MAX_LEN],),
-            original=raw or "",
-        )
-    return ParsedQuery(
-        mode="fts",
-        match_expr=match_expr,
-        terms=tuple(ascii_tokens + cjk_grams),
-        original=raw or "",
-    )
+        return ParsedQuery(mode="substring", terms=tuple(terms), original=original)
+    # Cap clauses before MATCH expression construction reaches SQLite.
+    match_expr = " OR ".join(match_expr.split(" OR ")[:_MAX_FTS_CLAUSES])
+    return ParsedQuery(mode="fts", match_expr=match_expr, terms=tuple(terms), original=original)
 
 
 def _extract_ascii_tokens(text: str) -> list[str]:
@@ -96,28 +75,27 @@ def _extract_ascii_tokens(text: str) -> list[str]:
     seen: set[str] = set()
     for match in _ASCII_TOKEN_PATTERN.finditer(text):
         token = match.group(0)
-        if token.lower() in seen:
-            continue
-        seen.add(token.lower())
-        tokens.append(token)
+        if token.lower() not in seen:
+            seen.add(token.lower())
+            tokens.append(token)
     return tokens
 
 
 def _extract_cjk_trigrams(text: str) -> list[str]:
-    cjk_text = "".join(_CJK_PATTERN.findall(text))
-    if not cjk_text:
-        return []
-    if len(cjk_text) <= 3:
-        return [cjk_text]
     grams: list[str] = []
     seen: set[str] = set()
-    for i in range(len(cjk_text) - 2):
-        gram = cjk_text[i : i + 3]
-        if gram in seen:
+    for run in re.findall(r"[㐀-鿿豈-﫿぀-ヿ가-힯]+", text):
+        if len(run) < 3:
             continue
-        seen.add(gram)
-        grams.append(gram)
+        for index in range(len(run) - 2):
+            gram = run[index:index + 3]
+            if gram not in seen:
+                seen.add(gram)
+                grams.append(gram)
+                if len(grams) >= _MAX_FTS_CLAUSES:
+                    return grams
     return grams
+
 
 
 def _build_match_expr(ascii_tokens: list[str], cjk_grams: list[str]) -> str:

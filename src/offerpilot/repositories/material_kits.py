@@ -9,7 +9,7 @@ from typing import Optional
 from sqlalchemy import desc, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
-from offerpilot.models import ApplicationJDVersion, ApplicationMaterialKit
+from offerpilot.models import Application, ApplicationJDVersion, ApplicationMaterialKit
 
 
 @dataclass
@@ -43,6 +43,12 @@ class MaterialKitsRepository:
         )
         with self._session_factory() as session:
             session.execute(text("BEGIN IMMEDIATE"))
+            if session.scalar(
+                select(Application.id).where(
+                    Application.id == data.application_id, Application.deleted_at.is_(None)
+                )
+            ) is None:
+                raise ValueError("application is unavailable")
             _require_current_jd(session, data.application_id, data.jd_version_id)
             session.add(kit)
             session.commit()
@@ -50,12 +56,22 @@ class MaterialKitsRepository:
             return kit
 
     def get(self, kit_id: int) -> Optional[ApplicationMaterialKit]:
+        statement = (
+            select(ApplicationMaterialKit)
+            .join(Application, Application.id == ApplicationMaterialKit.application_id)
+            .where(ApplicationMaterialKit.id == kit_id, Application.deleted_at.is_(None))
+        )
         with self._session_factory() as session:
-            return session.get(ApplicationMaterialKit, kit_id)
+            return session.scalar(statement)
 
     def get_by_application(self, application_id: int) -> Optional[ApplicationMaterialKit]:
-        statement = select(ApplicationMaterialKit).where(
-            ApplicationMaterialKit.application_id == application_id
+        statement = (
+            select(ApplicationMaterialKit)
+            .join(Application, Application.id == ApplicationMaterialKit.application_id)
+            .where(
+                ApplicationMaterialKit.application_id == application_id,
+                Application.deleted_at.is_(None),
+            )
         )
         with self._session_factory() as session:
             return session.scalar(statement)
@@ -63,7 +79,11 @@ class MaterialKitsRepository:
     def update(self, kit_id: int, data: MaterialKitCreate) -> Optional[ApplicationMaterialKit]:
         with self._session_factory() as session:
             session.execute(text("BEGIN IMMEDIATE"))
-            kit = session.get(ApplicationMaterialKit, kit_id)
+            kit = session.scalar(
+                select(ApplicationMaterialKit)
+                .join(Application, Application.id == ApplicationMaterialKit.application_id)
+                .where(ApplicationMaterialKit.id == kit_id, Application.deleted_at.is_(None))
+            )
             if kit is None:
                 return None
             _require_current_jd(session, data.application_id, data.jd_version_id)

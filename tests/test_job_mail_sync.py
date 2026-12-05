@@ -216,7 +216,7 @@ def test_status_releases_read_snapshot_before_external_catalog(setup, monkeypatc
     sessions, transport, service = setup
     connect(service)
     with sessions.kw["bind"].connect() as connection:
-        assert connection.exec_driver_sql("PRAGMA journal_mode").scalar_one() == "delete"
+        assert connection.exec_driver_sql("PRAGMA journal_mode").scalar_one() == "wal"
     drivers = []
     original_connection = service._connection
 
@@ -252,7 +252,7 @@ def test_status_rolls_back_read_snapshot_when_projection_raises(setup, monkeypat
     sessions, _, service = setup
     connect(service)
     with sessions.kw["bind"].connect() as connection:
-        assert connection.exec_driver_sql("PRAGMA journal_mode").scalar_one() == "delete"
+        assert connection.exec_driver_sql("PRAGMA journal_mode").scalar_one() == "wal"
     drivers = []
     original_connection = service._connection
 

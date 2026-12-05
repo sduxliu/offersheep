@@ -10,7 +10,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from hashlib import sha256
 from secrets import token_hex
-from time import time
+from time import monotonic, time
 from threading import Event, Lock
 from typing import Any
 from uuid import UUID, uuid4
@@ -220,6 +220,9 @@ class PilotControlRepository:
         self.session_factory = session_factory
         self.now_ms = now_ms or (lambda: int(time() * 1000))
         self.lease_ms = lease_ms
+        self._active_cache_lock = Lock()
+        self._active_cache: dict[tuple[str, int, str], tuple[float, bool, int]] = {}
+        self._active_cache_generation = 0
         _install_fence(session_factory.kw["bind"])
 
     @contextmanager
@@ -303,6 +306,7 @@ class PilotControlRepository:
                 source_refs_json=source_refs_json,
             )
             session.commit()
+            self._invalidate_active_cache()
             return lease
 
     def claim_start_in_session(
@@ -476,14 +480,36 @@ class PilotControlRepository:
                 source_refs_json=source_refs_json,
             )
             session.commit()
+            self._invalidate_active_cache()
             return lease
 
+    def _invalidate_active_cache(self, lease: ExecutionLease | None = None) -> None:
+        with self._active_cache_lock:
+            self._active_cache_generation += 1
+            if lease is None:
+                self._active_cache.clear()
+            else:
+                self._active_cache.pop((lease.turn_id, lease.generation, lease.owner_token), None)
+
     def is_active(self, lease: ExecutionLease) -> bool:
+        key = (lease.turn_id, lease.generation, lease.owner_token)
+        now = monotonic()
+        now_ms = self.now_ms()
+        with self._active_cache_lock:
+            cached = self._active_cache.get(key)
+            if cached is not None and now - cached[0] < 0.25 and (not cached[1] or now_ms < cached[2]):
+                return cached[1]
+            generation = self._active_cache_generation
         with self._session() as session:
             row = session.get(PilotExecution, (lease.turn_id, lease.generation))
-            return bool(row is not None and row.owner_token == lease.owner_token
-                        and row.conversation_id == lease.conversation_id
-                        and execution_state(row, self.now_ms()) == "running")
+            active = bool(row is not None and row.owner_token == lease.owner_token
+                          and row.conversation_id == lease.conversation_id
+                          and execution_state(row, now_ms) == "running")
+            lease_until_ms = int(row.lease_until_ms) if row is not None else 0
+        with self._active_cache_lock:
+            if generation == self._active_cache_generation:
+                self._active_cache[key] = (now, active, lease_until_ms)
+        return active
 
     def renew(self, lease: ExecutionLease) -> bool:
         with self._session() as session:
@@ -492,6 +518,7 @@ class PilotControlRepository:
             now = self.now_ms()
             if (row is None or row.owner_token != lease.owner_token
                     or row.conversation_id != lease.conversation_id or row.state != "running"):
+                self._invalidate_active_cache(lease)
                 return False
             active = execution_state(row, now) == "running"
             if active:
@@ -500,6 +527,7 @@ class PilotControlRepository:
             else:
                 row.state = "result_unknown"
             session.commit()
+            self._invalidate_active_cache(lease)
             return active
 
     @staticmethod
@@ -538,6 +566,7 @@ class PilotControlRepository:
             session.execute(text("BEGIN IMMEDIATE"))
             self._finish_in_session(session, lease, state, resolve_state=resolve_state)
             session.commit()
+        self._invalidate_active_cache(lease)
 
     def try_finish(self, lease: ExecutionLease, state: str,
                    *, resolve_state: Callable[[], str] | None = None) -> bool:
@@ -588,6 +617,7 @@ class PilotControlRepository:
                     try:
                         self._finish_in_session(session, lease, state, resolve_state=resolve_state)
                         session.commit()
+                        self._invalidate_active_cache(lease)
                         return True
                     except BaseException:
                         session.rollback()
@@ -719,4 +749,5 @@ class PilotControlRepository:
             session.add(PilotInterruptCommand(command_key=key, request_digest=digest,
                                              turn_id=turn_id, result_json=json.dumps(result)))
             session.commit()
-            return result
+        self._invalidate_active_cache()
+        return result

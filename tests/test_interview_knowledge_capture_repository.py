@@ -157,3 +157,20 @@ def test_same_key_with_different_input_is_rejected_and_delete_is_idempotent(tmp_
                 InterviewKnowledgeCaptureAttempt.note_id == note_id
             )
         ) is None
+
+
+def test_confirmation_indexes_captured_evidence_in_fts_in_the_same_database(tmp_path) -> None:
+    from sqlalchemy import text
+
+    factory, note_id = _setup(tmp_path)
+    repository = InterviewKnowledgeCaptureRepository(factory)
+    attempt = repository.prepare_preview(note_id, "attempt-fts", "direct", _selected())
+    confirmed = repository.confirm(
+        note_id, "attempt-fts", attempt.note_fingerprint, "面试知识", attempt.preview["blocks"]
+    )
+    with factory() as session:
+        evidence_ids = set(session.execute(text(
+            "SELECT evidence_id FROM knowledge_evidence_fts WHERE source_id = "
+            "(SELECT source_id FROM knowledge_note_versions WHERE id = :version)"
+        ), {"version": confirmed.version_id}).scalars())
+    assert evidence_ids

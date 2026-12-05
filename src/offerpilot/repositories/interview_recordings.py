@@ -69,13 +69,27 @@ class InterviewRecordingsRepository:
             return list(
                 session.scalars(
                     select(InterviewRecording)
-                    .where(InterviewRecording.application_event_id == event_id)
+                    .where(
+                        InterviewRecording.application_event_id == event_id,
+                        InterviewRecording.status != "deleted",
+                    )
                     .order_by(InterviewRecording.id.desc())
                 )
             )
 
+    def reconcile_interrupted_transcriptions(self) -> int:
+        """Mark work left in progress by a previous process as retryable failures."""
+        with repository_session(self._session_factory, self._session) as session:
+            rows = list(session.scalars(select(InterviewRecording).where(InterviewRecording.status == "transcribing")))
+            for recording in rows:
+                recording.status = "failed"
+                recording.error_code = "asr_interrupted"
+            if rows:
+                finish_repository_write(session, self._session)
+            return len(rows)
+
     def start_transcription(self, recording_id: int) -> InterviewRecording | None:
-        """uploaded/failed → transcribing；completed/transcribing 由调用方拒绝。"""
+        """uploaded/failed → transcribing；仅当可启动时变更并落库。"""
         with repository_session(self._session_factory, self._session) as session:
             recording = session.get(InterviewRecording, recording_id)
             if recording is None:

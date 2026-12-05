@@ -1,6 +1,6 @@
 import { liveText } from '@/i18n/liveText';
 import { t, useLocale } from '@/i18n';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   DragOverlay,
   type DragEndEvent,
@@ -8,7 +8,7 @@ import {
   useDndMonitor,
 } from '@dnd-kit/core';
 import { useQueryClient } from '@tanstack/react-query';
-import { Input, Modal, Typography, message } from 'antd';
+import { Button, Input, Modal, Tag, Typography, message } from 'antd';
 import { updateApplication } from '@/services/applications';
 import {
   KANBAN_COLUMNS,
@@ -34,24 +34,31 @@ interface KanbanBoardProps {
   onOpenDetail?: (app: Application) => void;
   onAttachToPilot?: (attachment: import('@/types/chat').PilotContextAttachment) => void;
   viewState?: ApplicationViewState;
+  onViewStateChange?: (state: ApplicationViewState) => void;
 }
 
-export default function KanbanBoard({ applications, onOpenDetail, onAttachToPilot, viewState }: KanbanBoardProps) {
+export default function KanbanBoard({ applications, onOpenDetail, onAttachToPilot, viewState, onViewStateChange }: KanbanBoardProps) {
   useLocale();
   const queryClient = useQueryClient();
   const [activeId, setActiveId] = useState<number | null>(null);
   const [pendingMove, setPendingMove] = useState<{ app: Application; status: ApplicationStatus } | null>(null);
   const [closedReason, setClosedReason] = useState('');
+  const [clearedViewState, setClearedViewState] = useState<ApplicationViewState | null>(null);
   const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    setClearedViewState(null);
+  }, [viewState]);
+  const activeViewState = clearedViewState ?? viewState ?? DEFAULT_APPLICATION_VIEW_STATE;
+  const hasActiveFilter = activeViewState.keyword.trim().length > 0 || activeViewState.status !== 'all';
 
   const columns = useMemo(() => {
     const grouped = {} as Record<ApplicationStatus, Application[]>;
     for (const s of KANBAN_COLUMNS) grouped[s] = [];
-    filterAndSortApplications(applications, viewState ?? DEFAULT_APPLICATION_VIEW_STATE).forEach((app) => {
+    filterAndSortApplications(applications, activeViewState).forEach((app) => {
       if (grouped[app.status]) grouped[app.status].push(app);
     });
     return grouped;
-  }, [applications, viewState]);
+  }, [applications, activeViewState]);
 
   const activeRecord = applications.find((a) => a.id === activeId) ?? null;
 
@@ -123,6 +130,23 @@ export default function KanbanBoard({ applications, onOpenDetail, onAttachToPilo
 
   return (
     <>
+      {hasActiveFilter && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+          <Tag color="blue">
+            {activeViewState.status !== 'all' ? STATUS_LABELS[activeViewState.status] : ''}
+            {activeViewState.keyword.trim() ? `${activeViewState.status !== 'all' ? ' · ' : ''}${t('搜索：{value0}', { value0: activeViewState.keyword.trim() })}` : ''}
+          </Tag>
+          <Button size="small" onClick={() => {
+            if (onViewStateChange) {
+              onViewStateChange(DEFAULT_APPLICATION_VIEW_STATE);
+            } else {
+              setClearedViewState(DEFAULT_APPLICATION_VIEW_STATE);
+            }
+          }}>
+            {t('清除筛选')}
+          </Button>
+        </div>
+      )}
       <div className={styles.board} data-kanban-board>
         {KANBAN_COLUMNS.map((status) => (
           <KanbanColumn

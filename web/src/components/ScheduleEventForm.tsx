@@ -71,6 +71,7 @@ const EVENT_TYPE_OPTIONS = (Object.entries(EVENT_TYPE_LABELS) as [ScheduleEventT
       onSuccess?.(savedEvent);
       queryClient.invalidateQueries({ queryKey: ['calendar'] });
       queryClient.invalidateQueries({ queryKey: ['events'] });
+      queryClient.invalidateQueries({ queryKey: ['interviews'] });
       form.resetFields();
       onClose();
     },
@@ -115,11 +116,13 @@ const EVENT_TYPE_OPTIONS = (Object.entries(EVENT_TYPE_LABELS) as [ScheduleEventT
   }, [event, form, initialApplication, initialDate, open]);
 
   const handleClose = () => {
+    if (mutation.isPending) return;
     form.resetFields();
     onClose();
   };
 
   const handleFinish = (values: ScheduleEventFormValues) => {
+    if (mutation.isPending) return;
     mutation.mutate({
       application_id: values.application_id,
       event_type: values.event_type,
@@ -145,6 +148,7 @@ const EVENT_TYPE_OPTIONS = (Object.entries(EVENT_TYPE_LABELS) as [ScheduleEventT
             type="link"
             icon={<ArrowLeftOutlined />}
             onClick={handleClose}
+            disabled={mutation.isPending}
             style={{ width: 'fit-content', height: 'auto', padding: 0 }}
           >{t("返回上一层")}</Button>
           <h2 ref={headingRef} tabIndex={-1} style={{ margin: '8px 0 0' }}>
@@ -152,13 +156,13 @@ const EVENT_TYPE_OPTIONS = (Object.entries(EVENT_TYPE_LABELS) as [ScheduleEventT
           </h2>
         </div>
         <Space className={workflowStyles.actionGroup}>
-          <Button onClick={handleClose}>{t("取消")}</Button>
+          <Button onClick={handleClose} disabled={mutation.isPending}>{t("取消")}</Button>
           <Button type="primary" loading={mutation.isPending} onClick={() => form.submit()}>
             {isEdit ? t("保存") : t("创建")}
           </Button>
         </Space>
       </div>
-      <Form form={form} layout="vertical" onFinish={handleFinish} requiredMark={false} className={workflowStyles.section}>
+      <Form form={form} layout="vertical" onFinish={handleFinish} requiredMark={false} className={workflowStyles.section} disabled={mutation.isPending}>
         <Form.Item
           name="application_id"
           label={t("投递")}

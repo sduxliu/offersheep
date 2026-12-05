@@ -29,12 +29,13 @@ def register_proactive_routes(app: FastAPI, sessions: sessionmaker[Session],
         )}
 
     @app.get("/api/reminders/candidates")
-    def reminder_candidates(timezone: str = Query(default="UTC", min_length=1, max_length=80)) -> dict[str, Any]:
+    def reminder_candidates(timezone: str | None = Query(default=None, min_length=1, max_length=80)) -> dict[str, Any]:
+        timezone_name = timezone or repository.settings()["settings"]["timezone"]
         try:
-            ZoneInfo(timezone)
+            ZoneInfo(timezone_name)
         except (ZoneInfoNotFoundError, ValueError) as exc:
             raise HTTPException(status_code=422, detail="unknown timezone") from exc
-        return {"items": repository.reminder_candidates(time.time(), timezone)}
+        return {"items": repository.reminder_candidates(time.time(), timezone_name)}
 
     @app.get("/api/proactive/settings")
     def settings() -> dict[str, Any]:

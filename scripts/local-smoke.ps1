@@ -33,15 +33,9 @@ try {
     $server = Start-Process `
         -FilePath "powershell" `
         -ArgumentList @(
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            "Set-Location '$Repo'; `$env:OFFERPILOT_DATA = '$DataDir'; uv run oc start --port $Port"
-        ) `
-        -WorkingDirectory $Repo `
-        -WindowStyle Hidden `
-        -PassThru
+            "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+            "Set-Location `"$Repo`"; `$env:OFFERPILOT_DATA = `$env:OFFERPILOT_DATA; uv run oc start --port $Port"
+        ) -WorkingDirectory $Repo -WindowStyle Hidden -PassThru
 
     $healthUri = "http://127.0.0.1:$Port/api/health"
     $spaUri = "http://127.0.0.1:$Port/applications/smoke"

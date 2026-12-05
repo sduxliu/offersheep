@@ -32,6 +32,7 @@ def interview_recording_error_message(error: InterviewRecordingError) -> str:
         "recording_format_unsupported": "仅支持 MP3、M4A/AAC、WAV、WebM 音频文件。",
         "recording_empty": "录音文件为空。",
         "recording_event_mismatch": "录音不属于当前面试事件。",
+        "recording_event_invalid": "仅支持为面试事件上传录音。",
         "recording_not_found": "录音不存在或已被删除。",
         "recording_state_conflict": "当前状态不允许该操作，请刷新后重试。",
         "recording_file_missing": "录音文件已丢失，请重新上传。",
@@ -39,5 +40,8 @@ def interview_recording_error_message(error: InterviewRecordingError) -> str:
         "asr_request_failed": "语音识别请求失败，请稍后重试或检查服务商状态。",
         "asr_response_invalid": "语音识别返回内容无法解析，请确认服务商与模型支持 OpenAI 兼容转写接口。",
         "asr_chunk_failed": "语音识别分片转写失败，请重试。",
+        "asr_interrupted": "上次转写因服务中断未完成，请重新转写。",
+        "asr_empty_transcript": "未识别出有效语音内容，请检查录音或重试。",
+        "asr_cancelled": "转写已取消。",
     }
     return labels.get(str(error), "录音不可用，请重新上传。")

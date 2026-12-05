@@ -258,7 +258,8 @@ describe('AppShell source contract', () => {
   });
 
   it('registers one persistent dnd-kit target for the contextual Pilot owner', () => {
-    expect(source).toContain("const contextualPilotOpen = assistantSurface.surface === 'pilot_workspace' || contextualPilotRailMode;");
+    expect(source).toContain("const contextualPilotOpen = assistantSurface.surface === 'pilot_workspace'");
+    expect(source).toContain("|| (!pilotRailAvailable && !pilotMascotVisible && assistantSurface.surface === 'haru_chat')");
     expect(source).toContain('controllerActive');
     expect(source.match(/pilotDropTarget/g)).toHaveLength(1);
   });
@@ -360,7 +361,8 @@ describe('AppShell source contract', () => {
 
   it('routes onboarding setup actions through their declared intents', () => {
     expect(source).toContain('const handleOnboardingAction = (action: OnboardingAction) => {');
-    expect(source).toContain('const intent = onboardingActionIntent(action, pilotRailAvailable);');
+    expect(source).toContain('const intent = onboardingActionIntent(action, contextualPilotRailMode);');
+    expect(source).toContain('if (intent.openAISettings) setDesktopAISettingsRequest((value) => value + 1);');
     expect(source).toContain('navigateToView(intent.view);');
     expect(source).not.toContain('setAISettingsOpen');
     expect(source).toContain('setAddOpen(true);');

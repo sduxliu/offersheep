@@ -10,6 +10,7 @@ import json
 import os
 import time
 from datetime import datetime, timedelta
+from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Any, NoReturn, Optional
 
@@ -26,14 +27,13 @@ EVENT_TYPES = ("custom", "deadline", "interview", "written_test", "offer_step")
 
 def build_client() -> httpx.Client:
     """测试可替换为 TestClient；默认连接本机服务并自动携带本地访问令牌。"""
-    base_url = os.environ.get("OFFERSHEEP_API", DEFAULT_API)
+    configured_url = os.environ.get("OFFERSHEEP_API")
+    config = load_config(resolve_data_dir())
+    base_url = configured_url or f"http://127.0.0.1:{config.local_port}"
     headers: dict[str, str] = {}
-    try:
-        config = load_config(resolve_data_dir())
-        if config.auth_enabled and config.auth_token:
-            headers["X-OfferPilot-Token"] = config.auth_token
-    except OSError:
-        pass
+    if (config.auth_enabled and config.auth_token
+            and (urlsplit(base_url).hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}):
+        headers["X-OfferPilot-Token"] = config.auth_token
     return httpx.Client(base_url=base_url, headers=headers, timeout=300.0)
 
 
@@ -55,8 +55,8 @@ def _request(method: str, path: str, **kwargs: Any) -> Any:
     try:
         with build_client() as client:
             response = client.request(method, "/api" + path, **kwargs)
-    except httpx.ConnectError:
-        _fail("无法连接 OfferSheep 服务，请先运行 `uv run oc start`")
+    except Exception as exc:
+        _fail("请求 OfferSheep 服务失败", detail={"type": type(exc).__name__})
     if response.status_code >= 400:
         try:
             detail: Any = response.json()
@@ -65,7 +65,10 @@ def _request(method: str, path: str, **kwargs: Any) -> Any:
         _fail("请求失败", status=response.status_code, detail=detail)
     if not response.content:
         return None
-    return response.json()
+    try:
+        return response.json()
+    except ValueError as exc:
+        _fail("服务返回了无效 JSON", detail=str(exc))
 
 
 def parse_local_time(value: str) -> str:
@@ -209,7 +212,7 @@ def mail_suggestions(
     pending_only: bool = typer.Option(True, "--pending/--all", help="只看待审（默认）或全部"),
 ) -> None:
     """查看求职邮件生成的待审日程建议（用界面「提醒」页核对后写入）。"""
-    items = _request("GET", "/job-mail/suggestions", params={"status": "" if not pending_only else "pending",
+    items = _request("GET", "/job-mail/suggestions", params={"status": "unprocessed" if pending_only else "",
                                                              "limit": 100})
     _emit(items)
 
@@ -229,7 +232,9 @@ def mail_sync(
         if current.get("id") == run_id and current.get("status") != "running":
             break
         time.sleep(2)
-    suggestions = _request("GET", "/job-mail/suggestions", params={"status": "pending", "limit": 20})
+    else:
+        _fail("邮箱同步等待超时", detail={"run_id": run_id, "timeout": timeout})
+    suggestions = _request("GET", "/job-mail/suggestions", params={"status": "unprocessed", "limit": 20})
     _emit({
         "run": status.get("run"),
         "budget": status.get("budget"),
@@ -280,12 +285,17 @@ def review_draft(
 ) -> None:
     """用 AI 从转写稿生成复盘草稿；加 --save 才会写入复盘。"""
     recording = _request("GET", f"/interview-recordings/{recording_id}")
-    context: dict[str, Any] = {}
     event: dict[str, Any] | None = None
     if recording.get("application_event_id"):
         event = _request("GET", f"/application-events/{recording['application_event_id']}")
-        context = {"company": event.get("company_name") or "", "position": event.get("position_name") or "",
-                   "round": event.get("subtype") or ""}
+    application_id = (event or {}).get("application_id") or recording.get("application_id")
+    company = (event or {}).get("company_name") or ""
+    position = (event or {}).get("position_name") or ""
+    if application_id and (not company or not position):
+        application = _request("GET", f"/applications/{application_id}")
+        company = company or application.get("company_name") or ""
+        position = position or application.get("position_name") or ""
+    context = {"company": company, "position": position, "round": (event or {}).get("subtype") or ""}
     draft = _request("POST", f"/interview-recordings/{recording_id}/review-draft", json=context)["draft"]
     if not save:
         _emit({"saved": False, "draft": draft})
@@ -295,8 +305,9 @@ def review_draft(
     reflection = "\n".join(part for part in (f"总结：{draft['summary']}" if draft["summary"] else "",
                                               draft["self_reflection"]) if part)
     note = _request("POST", f"/applications/{event['application_id']}/notes", json={
+        "date": datetime.fromisoformat(str(event["scheduled_at"]).replace("Z", "+00:00")).astimezone().date().isoformat()
+        if event.get("scheduled_at") else datetime.now().astimezone().date().isoformat(),
         "round": context.get("round", ""),
-        "date": str(event.get("scheduled_at") or "")[:10],
         "questions": draft["questions"],
         "self_reflection": reflection,
         "difficulty_points": draft["difficulty_points"],

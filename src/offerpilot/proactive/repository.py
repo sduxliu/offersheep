@@ -13,7 +13,7 @@ from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from offerpilot.models import Application, ApplicationEvent, Conversation
-from .candidates import DAY, list_display_candidates, reminder_source, source_candidate, subject
+from .candidates import DAY, DISPLAY_ONLY_EVENT_TYPES, list_display_candidates, reminder_source, source_candidate, subject
 from .contracts import ProactivePolicy, ProactivePolicyUpdate
 from .models import ProactiveJob, ProactiveSettings
 from offerpilot.companion.repository import (
@@ -28,7 +28,7 @@ MAX_QUEUE = 100
 MAX_RETAINED_JOBS = 2000
 REASONS = {"deadline": "投递截止时间临近", "interview_preparation": "面试临近，可提前准备",
            "stale_application": "投递已有七天未更新", "review": "面试结束，可记录复盘",
-           "interview_draft": "已开启面试准备草稿"}
+           "interview_draft": "已开启面试准备草稿", "event_reminder": "待办提醒时间已到"}
 
 
 class ProactiveConflict(ValueError):
@@ -155,11 +155,14 @@ class ProactiveRepository:
         """Bounded startup catch-up: at most 100 queued jobs and 100 sources."""
         with self.sessions() as session:
             session.execute(text("BEGIN IMMEDIATE"))
+            session.execute(delete(ProactiveJob).where(
+                ProactiveJob.state.in_(("succeeded", "failed", "cancelled", "result_unknown")),
+                ProactiveJob.created_at < now - 7 * DAY,
+            ))
             _, policy = _policy(session)
             if not policy.enabled or not policy.application_ids:
+                session.commit()
                 return 0
-            session.execute(delete(ProactiveJob).where(ProactiveJob.state.in_(("succeeded", "failed", "cancelled")),
-                ProactiveJob.created_at < now - 7 * DAY))
             retained = session.scalar(select(func.count()).select_from(ProactiveJob)) or 0
             count = session.scalar(select(func.count()).select_from(ProactiveJob).where(ProactiveJob.state.in_(ACTIVE))) or 0
             added = 0
@@ -167,7 +170,7 @@ class ProactiveRepository:
             window_start = datetime.fromtimestamp(now - DAY, timezone.utc)
             window_end = datetime.fromtimestamp(now + DAY, timezone.utc)
             events = session.scalars(select(ApplicationEvent).where(ApplicationEvent.application_id.in_(policy.application_ids),
-                ApplicationEvent.event_type.in_(("interview", "deadline")),
+                ApplicationEvent.event_type.in_(("interview", "deadline", *DISPLAY_ONLY_EVENT_TYPES)),
                 ApplicationEvent.scheduled_at.is_not(None),
                 or_(
                     and_(ApplicationEvent.scheduled_at >= window_start, ApplicationEvent.scheduled_at <= window_end),
@@ -175,9 +178,12 @@ class ProactiveRepository:
                 ))
                 .order_by(func.coalesce(ApplicationEvent.remind_at, ApplicationEvent.scheduled_at), ApplicationEvent.id)
                 .limit(100)).all()
-            sources: list[tuple[int, int | None, str]] = [(event.application_id, event.id,
-                "deadline" if event.event_type == "deadline" else "review" if event.status == "done" else "interview_preparation")
-                for event in events]
+            sources: list[tuple[int, int | None, str]] = []
+            for event in events:
+                kind = ("event_reminder" if event.event_type in DISPLAY_ONLY_EVENT_TYPES else
+                        "deadline" if event.event_type == "deadline" else
+                        "review" if event.status == "done" else "interview_preparation")
+                sources.append((event.application_id, event.id, kind))
             sources.extend((app.id, None, "stale_application") for app in
                 session.scalars(select(Application).where(Application.id.in_(policy.application_ids)).limit(100)))
             for app_id, event_id, kind in sources:
@@ -258,6 +264,7 @@ class ProactiveRepository:
             if row.kind == COMPANION_KIND:
                 if quiet(policy, now) or not companion_publish_guard(session, now):
                     row.state, row.next_attempt_at = "pending", now + 30
+                    row.attempt = max(0, row.attempt - 1)
                     session.commit()
                     return None
                 row.state = "running"
@@ -270,6 +277,7 @@ class ProactiveRepository:
                 ProactiveJob.kind == "interview_draft" if draft else ProactiveJob.kind.not_in(("interview_draft", COMPANION_KIND)))) or 0
             if recent >= (policy.max_drafts_per_day if draft else policy.max_reminders_per_day) or quiet(policy, now):
                 row.state, row.next_attempt_at = "pending", now + 3600
+                row.attempt = max(0, row.attempt - 1)
                 session.commit()
                 return None
             row.state = "running"

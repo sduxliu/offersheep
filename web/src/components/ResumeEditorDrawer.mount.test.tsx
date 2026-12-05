@@ -134,6 +134,18 @@ afterEach(() => {
 });
 
 describe('ResumeEditorDrawer mounted audit flow', () => {
+  it('keeps list separators and line breaks in the controlled intent draft', () => {
+    renderEditor();
+    const input = [...container!.querySelectorAll<HTMLTextAreaElement>('textarea')]
+      .find((textarea) => textarea.closest('label')?.textContent?.includes('目标岗位'))!;
+    const value = '前端, 后端\n客户端';
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+    act(() => {
+      setter?.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(input.value).toBe(value);
+  });
   it('keeps structured edits when switching through advanced JSON and saving', async () => {
     state.updateResume.mockResolvedValue(resume);
     renderEditor();

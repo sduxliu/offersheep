@@ -7,8 +7,8 @@ param(
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms | Out-Null
 $repo = Split-Path -Parent $PSScriptRoot
-$url = "http://localhost:$Port"
-$health = "$url/api/health"
+ $url = "http://127.0.0.1:$Port"
+ $health = "$url/api/health"
 
 function Test-Healthy {
     try {
@@ -22,13 +22,10 @@ function Test-Healthy {
 if (-not (Test-Healthy)) {
     $uv = Get-Command uv -ErrorAction SilentlyContinue
     if (-not $uv) {
-        $candidate = "D:\visual\anaconda\Scripts\uv.exe"
-        if (Test-Path $candidate) { $uv = Get-Item $candidate }
-    }
-    if (-not $uv) {
         [System.Windows.Forms.MessageBox]::Show('uv not found. Please install uv and add it to PATH.', 'OfferSheep launch failed') | Out-Null
         exit 1
     }
+    $env:PYTHONUTF8 = '1'
     Start-Process -FilePath $uv.Source -ArgumentList @('run', 'oc', 'start', '--host', '127.0.0.1', '--enable-local-mail-setup', '--port', "$Port") -WorkingDirectory $repo -WindowStyle Hidden
     $ready = $false
     for ($i = 0; $i -lt 30; $i += 1) {

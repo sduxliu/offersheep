@@ -54,7 +54,7 @@ def open_sessions(data_dir: Path) -> sessionmaker[Session]:
         raise ExternalAgentError("service_unavailable", retryable=True)
     engine = create_engine(
         f"sqlite:///{database}",
-        connect_args={"check_same_thread": False, "timeout": 1},
+        connect_args={"check_same_thread": False, "timeout": 5},
         pool_size=2,
         max_overflow=0,
     )
@@ -62,6 +62,7 @@ def open_sessions(data_dir: Path) -> sessionmaker[Session]:
     @event.listens_for(engine, "connect")
     def foreign_keys(connection: Any, _record: Any) -> None:
         connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute("PRAGMA busy_timeout=5000")
 
     return sessionmaker(engine, expire_on_commit=False)
 

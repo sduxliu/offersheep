@@ -182,7 +182,7 @@ def test_eligibility_change_removes_fact_and_fences_publication(tmp_path, change
 
 
 @pytest.mark.parametrize("event_id", [1, 2, 3])
-def test_display_only_events_never_become_queue_sources_after_revision_changes(tmp_path, event_id):
+def test_display_only_event_keeps_card_and_explicit_reminder_is_queue_source(tmp_path, event_id):
     sessions = init_database(tmp_path / "candidate.db")
     case = next(item for item in CORPUS["cases"] if item["name"] == "display_events_24h")
     populate(sessions, case)
@@ -197,20 +197,36 @@ def test_display_only_events_never_become_queue_sources_after_revision_changes(t
         event.scheduled_at = datetime.fromtimestamp(now + 3600, timezone.utc)
         event.remind_at = datetime.fromtimestamp(now, timezone.utc)
         session.commit()
-        # Even an explicit remind_at and all opt-ins cannot reinterpret display
-        # facts as any supported delivery kind or give event_upcoming permission.
+        # The calendar card stays display-only; the explicit reminder has its own source.
         for kind in ("event_upcoming", "interview_preparation", "interview_draft", "review", "deadline", "stale_application"):
             assert reminder_source(session, 1, event_id, kind) is None
             assert source_candidate(session, 1, event_id, kind, now) is None
-    changed = next(item for item in repository.reminder_candidates(now) if item["event_id"] == event_id)
+        reminder = source_candidate(session, 1, event_id, "event_reminder", now)
+        assert reminder is not None and reminder.delivery_due_at == now
+    changed = next(item for item in repository.reminder_candidates(now)
+                   if item["event_id"] == event_id and item["id"] == first["id"])
     assert changed["id"] == first["id"]
     assert changed["source_revision"] != first["source_revision"]
     assert changed["due_at"] == now + 3600
     assert changed["delivery_due_at"] is None
     assert changed["delivery_expires_at"] is None
-    assert repository.discover(now) == 0
-    assert repository.list_jobs() == []
+    assert repository.discover(now) == 1
+    assert repository.list_jobs()[0]["kind"] == "event_reminder"
     with sessions() as session:
         session.get(Application, 1).status = "closed"
         session.commit()
     assert repository.reminder_candidates(now) == []
+
+def test_candidates_endpoint_defaults_to_saved_proactive_timezone(tmp_path, monkeypatch):
+    sessions = init_database(tmp_path / "timezone.db")
+    repository = ProactiveRepository(sessions)
+    repository.update_settings(ProactivePolicyUpdate(expected_revision=0, confirmed=True,
+        settings=ProactivePolicy(timezone="America/Los_Angeles")))
+    captured = []
+    monkeypatch.setattr(ProactiveRepository, "reminder_candidates",
+        lambda self, now, timezone_name="UTC": captured.append(timezone_name) or [])
+    app = FastAPI()
+    register_proactive_routes(app, sessions, Mock(), Mock())
+    with TestClient(app) as client:
+        assert client.get("/api/reminders/candidates").status_code == 200
+    assert captured == ["America/Los_Angeles"]

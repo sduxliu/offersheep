@@ -1883,26 +1883,6 @@ class InterviewReadinessSignalEvidence(Base):
     source_field_sha256: Mapped[str] = mapped_column(String(71), nullable=False)
 
 
-# Every model with a direct foreign key to applications.id. Conditional application
-# deletion iterates this explicit inventory; a metadata-backed test keeps it exhaustive.
-APPLICATION_FOREIGN_KEY_MODELS = (
-    ApplicationEvent,
-    ApplicationJDVersion,
-    ApplicationSubmissionSnapshot,
-    ApplicationOutcome,
-    InterviewNote,
-    InterviewReadinessSignal,
-    Offer,
-    ResumeMatch,
-    JDAnalysis,
-    ApplicationMaterialKit,
-    ApplicationEvidenceBundle,
-    MaterialRevisionProposal,
-    OpportunityFitReview,
-    OpportunityFitReviewSession,
-    OpportunityFitReviewStage,
-    Question,
-)
 
 
 class Wakeup(Base):
@@ -3402,4 +3382,32 @@ class InterviewRecording(Base):
         DateTime(timezone=True),
         nullable=False,
         server_default=func.current_timestamp(),
+        onupdate=func.current_timestamp(),
     )
+# Every model with a direct foreign key to applications.id. Conditional application
+# deletion iterates this explicit inventory; a metadata-backed test keeps it exhaustive.
+APPLICATION_FOREIGN_KEY_MODELS = (
+    ApplicationEvent,
+    ApplicationJDVersion,
+    ApplicationSubmissionSnapshot,
+    ApplicationOutcome,
+    InterviewNote,
+    InterviewReadinessSignal,
+    Offer,
+    ResumeMatch,
+    JDAnalysis,
+    ApplicationMaterialKit,
+    ApplicationEvidenceBundle,
+    MaterialRevisionProposal,
+    OpportunityFitReview,
+    OpportunityFitReviewSession,
+    OpportunityFitReviewStage,
+    Question,
+    InterviewRecording,
+    InterviewPreparationProposal,
+    AdaptivePracticePlan,
+    MockInterviewAttempt,
+    VoiceCoachingSnapshot,
+    MockInterviewReviewDraft,
+    OfferNegotiationProposal,
+)

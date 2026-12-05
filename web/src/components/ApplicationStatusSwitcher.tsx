@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Input, Modal, Select, message } from 'antd';
 import { useQueryClient } from '@tanstack/react-query';
-import { t } from '@/i18n';
+import { t, useLocale } from '@/i18n';
 import { liveText } from '@/i18n/liveText';
 import { updateApplication } from '@/services/applications';
 import { STATUS_LABELS, type Application, type ApplicationStatus } from '@/types/application';
@@ -11,12 +11,14 @@ const ORDER: ApplicationStatus[] = ['pending', 'applied', 'written_test', 'inter
 
 /** 详情页的投递状态快捷切换：与看板拖拽共用状态规则，结束投递需填写原因。 */
 export default function ApplicationStatusSwitcher({ application }: { application: Application }) {
+  useLocale();
   const queryClient = useQueryClient();
   const [pending, setPending] = useState<ApplicationStatus | null>(null);
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
 
   async function save(next: ApplicationStatus) {
+    if (saving) return;
     if (requiresClosedReason(application.status, next) && !reason.trim()) {
       message.error(liveText(() => t('请填写关闭原因')));
       return;
@@ -43,9 +45,10 @@ export default function ApplicationStatusSwitcher({ application }: { application
         aria-label={t('投递状态')}
         value={application.status}
         style={{ minWidth: 120 }}
+        disabled={saving}
         options={ORDER.map((status) => ({ value: status, label: STATUS_LABELS[status] }))}
         onChange={(next) => {
-          if (next === application.status) return;
+          if (saving || next === application.status) return;
           if (requiresClosedReason(application.status, next)) setPending(next);
           else void save(next);
         }}
@@ -57,11 +60,12 @@ export default function ApplicationStatusSwitcher({ application }: { application
         cancelText={t('取消')}
         confirmLoading={saving}
         onOk={() => { if (pending) void save(pending); }}
-        onCancel={() => { setPending(null); setReason(''); }}
+        onCancel={() => { if (saving) return; setPending(null); setReason(''); }}
       >
         <Input.TextArea
           rows={3}
           value={reason}
+          disabled={saving}
           onChange={(event) => setReason(event.target.value)}
           placeholder={t('填写关闭原因，例如：岗位关闭、主动放弃、已接受其他 offer')}
         />

@@ -74,6 +74,7 @@ export interface MatchResumeResponse {
   resume_id: number;
   application_id?: number;
   result: MatchResult;
+  jd_version_id?: number;
 }
 
 export type ResumeStatus = 'text-ready' | 'parse-failed';
