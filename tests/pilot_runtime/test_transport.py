@@ -39,6 +39,30 @@ from offerpilot.chat_transport import (
 )
 from offerpilot.pilot_runtime.event_sink import InMemoryRuntimeInvocationControl
 
+def test_sse_invocation_iterator_emits_heartbeat_while_idle(monkeypatch):
+    import offerpilot.chat_transport as transport
+
+    monkeypatch.setattr(transport, "SSE_HEARTBEAT_SECONDS", 0.01)
+    control = InMemoryRuntimeInvocationControl()
+    release = threading.Event()
+
+    def thunk(_sink):
+        release.wait(1)
+
+    iterator = transport._SseInvocationIterator(
+        thunk,
+        control,
+        timeout_seconds=None,
+        poll_seconds=0.01,
+        executor_factory=ThreadPoolExecutor,
+        emit_heartbeat=True,
+    )
+    try:
+        assert next(iterator) is transport._SSE_HEARTBEAT
+    finally:
+        release.set()
+        iterator.close()
+
 
 def test_outcome_http_and_event_sse_renderers_are_pure_and_safe() -> None:
     outcome = MessageOutcome(message="done", conversation_id=4)

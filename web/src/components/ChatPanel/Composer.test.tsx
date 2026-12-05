@@ -49,6 +49,19 @@ describe('Composer quick questions', () => {
     await act(async () => view.querySelector<HTMLButtonElement>('[aria-label="发送"]')!.click());
     expect(onSend).toHaveBeenCalledWith('');
   });
+  it('does not submit Enter while an IME composition is active', async () => {
+    const onSend = vi.fn().mockResolvedValue('sent');
+    const view = render(<Composer capabilities={[]} onSend={onSend} />);
+    const textarea = view.querySelector('textarea')!;
+    act(() => changeValue(textarea, 'test'));
+    for (const composing of [true, false]) {
+      const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true });
+      Object.defineProperty(event, 'isComposing', { value: composing });
+      Object.defineProperty(event, 'keyCode', { value: composing ? 229 : 13 });
+      await act(async () => { textarea.dispatchEvent(event); });
+    }
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
   it('sends a ready image without text, and blocks an uploading or failed image', async () => {
     const onSend = vi.fn().mockResolvedValue('sent');
     const draft = { key: 'image', scopeKey: 'new', scope: {}, name: '截图', previewUrl: 'blob:preview', status: 'ready' as const };

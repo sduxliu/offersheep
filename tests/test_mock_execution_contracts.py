@@ -254,6 +254,32 @@ def test_success_and_same_key_replay_share_one_provider_call(scenario, stage):
 
 
 @pytest.mark.parametrize("stage", ["start", "next", "feedback"])
+def test_explicit_no_side_effect_provider_failures_release_lease(scenario, stage):
+    scenario.prepare(stage)
+
+    class ConfigurationError(RuntimeError):
+        diagnostic = {"failure_category": "configuration_error", "http_status": None}
+
+    scenario.model.error = ConfigurationError("provider is not configured")
+    scenario.invoke()
+    attempt = scenario.attempt()
+    assert attempt.attempt_status == "provider_unknown"
+    assert attempt.provider_lease_until is None
+
+
+def test_feedback_source_change_during_provider_call_cleans_lease_and_traces(scenario):
+    scenario.prepare("feedback")
+    scenario.model.on_complete = scenario.invalidate_source
+    response = scenario.invoke()
+    assert response.status_code == 409
+    assert response.json()["error_code"] == "mock_interview_source_conflict"
+    attempt = scenario.attempt()
+    assert attempt.attempt_status == "source_conflict"
+    assert attempt.provider_lease_until is None
+    assert scenario.traces()[-1]["response_error_code"] == "mock_interview_source_conflict"
+
+
+@pytest.mark.parametrize("stage", ["start", "next", "feedback"])
 def test_provider_unknown_never_retries_automatically_or_leaks_text(scenario, stage):
     scenario.prepare(stage)
     scenario.model.error = RuntimeError("sk-provider-secret private-provider-output")

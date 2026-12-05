@@ -1,5 +1,5 @@
 import { t, useLocale } from '@/i18n';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Alert, Button, Pagination } from 'antd';
 import { JOB_MAIL_SUGGESTIONS_KEY, listJobMailSuggestions } from '@/services/jobMail';
@@ -18,6 +18,9 @@ export default function JobMailInbox({ onNavigate, onOpenDetailById }: Props) {
   const [page, setPage] = useState(1);
   const status = history ? 'processed' : 'unprocessed';
   const query = useQuery({ queryKey: [...JOB_MAIL_SUGGESTIONS_KEY, status, page], queryFn: () => listJobMailSuggestions({ status, limit: 20, offset: (page - 1) * 20 }), retry: false, refetchInterval: 30_000 });
+  useEffect(() => {
+    if (query.data && page > 1 && query.data.total <= (page - 1) * 20) setPage(Math.max(1, Math.ceil(query.data.total / 20)));
+  }, [page, query.data]);
   const shown = query.data?.items ?? [];
   return <section className={styles.panel} aria-labelledby="job-mail-inbox-title">
     <div className={styles.heading}>

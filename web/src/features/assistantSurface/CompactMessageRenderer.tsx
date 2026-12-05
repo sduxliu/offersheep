@@ -5,12 +5,13 @@ import { compactMessageText } from './assistantPresentation';
 import styles from './AssistantSurface.module.css';
 import ChatImagePreview from '@/components/ChatPanel/ChatImagePreview';
 import type { ChatImageReference } from '@/services/chatImages';
+import MarkdownRenderer, { closeOpenCodeFence } from '@/components/MarkdownRenderer';
 
 export default function CompactMessageRenderer({ turn, onReferenceImage, previewKeyPrefix, activePreviewKey, onPreviewChange }: {
   turn: UITurn; onReferenceImage?: (image: ChatImageReference) => void;
   previewKeyPrefix?: string; activePreviewKey?: string; onPreviewChange?: (key: string | undefined) => void;
 }) {
-  const text = compactMessageText(turn);
+  const text = closeOpenCodeFence(compactMessageText(turn));
   const companionName = useCompanionName();
   useLocale();
   return (
@@ -25,7 +26,7 @@ export default function CompactMessageRenderer({ turn, onReferenceImage, preview
           previewVisible={onPreviewChange ? activePreviewKey === `${previewKeyPrefix}:${image.id}` : undefined}
           onPreviewVisibleChange={onPreviewChange ? (visible) => onPreviewChange(visible ? `${previewKeyPrefix}:${image.id}` : undefined) : undefined} />)}
       </div> : null}
-      {text ? <p>{text}</p> : null}
+      {text ? <MarkdownRenderer compact preserveWhitespace={turn.role === 'user'} content={text} /> : null}
     </article>
   );
 }

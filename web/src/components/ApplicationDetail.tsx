@@ -465,6 +465,7 @@ export default function ApplicationDetail({ initialTab = 'overview', application
     jdVersionID?: number;
   }>({});
   const [editingNote, setEditingNote] = useState<InterviewNote | null>(null);
+  const [editingNoteDirectly, setEditingNoteDirectly] = useState(false);
   const [knowledgeCaptureOpen, setKnowledgeCaptureOpen] = useState(false);
   const [pilotPreparationChoices, setPilotPreparationChoices] = useState<readonly ApplicationInterviewChoice[]>([]);
   const [pilotPreparationChooserOpen, setPilotPreparationChooserOpen] = useState(false);
@@ -1246,8 +1247,8 @@ export default function ApplicationDetail({ initialTab = 'overview', application
             ? editingNote.application_event_id === null
             : editingNote.application_event_id === eventId
         ) ? editingNote : undefined;
-        const ownerNote = note ?? compatibleEditingNote;
-        if (eventId !== undefined && note) {
+        const ownerNote = compatibleEditingNote ?? note;
+        if (eventId !== undefined && note && !editingNoteDirectly) {
           return (
             <InterviewReviewProposalDrawer
               open={taskOwnerOpen}
@@ -1266,6 +1267,7 @@ export default function ApplicationDetail({ initialTab = 'overview', application
               onClose={() => {
                 if (!isTaskGenerationCurrent(active.generation)) return;
                 setEditingNote(null);
+                setEditingNoteDirectly(false);
                 close();
               }}
             />
@@ -1288,6 +1290,7 @@ export default function ApplicationDetail({ initialTab = 'overview', application
             onClose={() => {
               if (!isTaskGenerationCurrent(active.generation)) return;
               setEditingNote(null);
+              setEditingNoteDirectly(false);
               close();
             }}
           />
@@ -1581,7 +1584,7 @@ export default function ApplicationDetail({ initialTab = 'overview', application
     });
   };
 
-  const launchNoteReview = (note: InterviewNote) => {
+  const launchNoteReview = (note: InterviewNote, mode: 'edit' | 'proposal' = 'proposal') => {
     const eventId = note.application_event_id;
     const task = eventId === null
       ? applicationTaskResolution.tasks.find(
@@ -1603,7 +1606,10 @@ export default function ApplicationDetail({ initialTab = 'overview', application
       source: 'application_task_card',
       focus: 'current',
     });
-    if (taskLaunchAccepted(result)) setEditingNote(note);
+    if (taskLaunchAccepted(result)) {
+      setEditingNote(note);
+      setEditingNoteDirectly(mode === 'edit');
+    }
   };
 
   const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -2244,12 +2250,12 @@ export default function ApplicationDetail({ initialTab = 'overview', application
                       <Button
                         type="text"
                         size="small"
-                        onClick={() => launchNoteReview(n)}
+                        onClick={() => launchNoteReview(n, 'edit')}
                       >{t("编辑")}</Button>
                       <Button
                         type="text"
                         size="small"
-                        onClick={() => launchNoteReview(n)}
+                        onClick={() => launchNoteReview(n, 'proposal')}
                       >{t("复盘建议")}</Button>
                       <Button type="text" size="small" onClick={() => openKnowledgeCapture(n)}>{t("保存为复盘沉淀")}</Button>
                       <Popconfirm

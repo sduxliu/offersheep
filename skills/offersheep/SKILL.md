@@ -30,7 +30,7 @@ curl -s http://127.0.0.1:8080/api/health
 | 完成待办/面试 | `uv run oc track done <日程ID>` |
 | 今日提醒 | `uv run oc track reminders` |
 | 导入求职邮件 | `uv run oc track mail-import <邮件文本文件> [--subject 主题] [--received "2026-11-08 10:00"]` |
-| 收取邮箱 | `uv run oc track mail-sync`（触发同步并等待完成，输出结果与待审建议） |
+| 收取邮箱 | `uv run oc track mail-sync`（服务需用 `uv run oc start --enable-local-mail-setup` 启动且邮箱已连接；触发同步并等待完成，输出结果与待审建议） |
 | 查看邮件建议 | `uv run oc track mail-suggestions`（待审日程建议，需用户在界面「提醒」页核对后才写入） |
 | 上传录音 | `uv run oc track upload <面试日程ID> <录音文件路径>` |
 | 转写录音 | `uv run oc track transcribe <录音ID>`（默认等待完成） |

@@ -1942,24 +1942,36 @@ class KnowledgeRepository:
         limit: int,
     ) -> list[EvidenceSearchHit]:
         with self._session_factory() as session:
+            raw_rows: list[Any] = []
             if parsed.mode == "fts":
-                raw_rows = self._run_fts_match(
-                    session,
-                    parsed.match_expr,
-                    source_ids=source_ids,
-                    include_archived=include_archived,
-                    limit=limit,
-                )
+                raw_rows.extend(self._run_fts_match(
+                    session, parsed.match_expr, source_ids=source_ids,
+                    include_archived=include_archived, limit=limit,
+                ))
+                short_terms = tuple(term for term in parsed.terms if len(term) <= 2 or term.upper() in {"C++", "C#", ".NET"})
+                if short_terms:
+                    raw_rows.extend(self._run_substring_match(
+                        session, short_terms, source_ids=source_ids,
+                        include_archived=include_archived, limit=limit,
+                    ))
             elif parsed.mode == "substring":
                 raw_rows = self._run_substring_match(
-                    session,
-                    parsed.terms,
-                    source_ids=source_ids,
-                    include_archived=include_archived,
-                    limit=limit,
+                    session, parsed.terms, source_ids=source_ids,
+                    include_archived=include_archived, limit=limit,
                 )
             else:
                 return []
+            # Deduplicate hybrid retrieval rows, preferring the FTS relevance score.
+            by_id: dict[str, Any] = {}
+            for row in raw_rows:
+                mapping = row._mapping if hasattr(row, "_mapping") else row
+                key = str(mapping["evidence_id"])
+                current = by_id.get(key)
+                if current is None or float(mapping["score"]) < float(current._mapping["score"]):
+                    by_id[key] = row
+            raw_rows = list(by_id.values())
+            raw_rows.sort(key=lambda row: float((row._mapping if hasattr(row, "_mapping") else row)["score"]))
+            raw_rows = raw_rows[:limit]
 
             terms_for_snippet = parsed.terms + (parsed.original,)
             hits: list[EvidenceSearchHit] = []
@@ -2007,7 +2019,7 @@ class KnowledgeRepository:
         params: dict[str, Any] = {"query": match_expr, "limit": limit}
         sql = (
             "SELECT fts.evidence_id AS evidence_id, "
-            "bm25(knowledge_evidence_fts, 0.0, 0.0, 1.0, 2.0, 8.0) AS score "
+            "bm25(knowledge_evidence_fts, 0.0, 0.0, 8.0, 4.0, 1.0) AS score "
             "FROM knowledge_evidence_fts fts "
             "JOIN knowledge_sources ks ON ks.id = fts.source_id "
             "WHERE knowledge_evidence_fts MATCH :query "
@@ -2050,28 +2062,25 @@ class KnowledgeRepository:
         include_archived: bool,
         limit: int,
     ) -> list[Any]:
-        # Spec §15 "少于 3 字符查询使用有上限的精确/子串回退，避免全库无界扫描"。
-        # 通过 source_title / content 双列 LIKE，并强制 LIMIT；不引入无界 LIKE 子查询。
         if not terms:
             return []
-        where_parts: list[str] = []
         params: dict[str, Any] = {"limit": limit}
-        for i, term in enumerate(terms):
+        matched: list[str] = []
+        score_parts: list[str] = []
+        for i, term in enumerate(terms[:64]):
             key = f"term_{i}"
-            where_parts.append(
-                "(fts.source_title LIKE :{k} ESCAPE '\\' OR fts.content LIKE :{k} ESCAPE '\\')".format(
-                    k=key
-                )
-            )
-            # Spec §15 "查询注入"：使用参数化绑定，term 内的 %/_ 需要转义避免通配符注入。
             escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             params[key] = f"%{escaped}%"
+            title = f"fts.source_title LIKE :{key} ESCAPE '\\'"
+            heading = f"fts.heading_path LIKE :{key} ESCAPE '\\'"
+            content = f"fts.content LIKE :{key} ESCAPE '\\'"
+            matched.append(f"({title} OR {heading} OR {content})")
+            score_parts.append(f"(CASE WHEN {title} THEN 4.0 ELSE 0 END + CASE WHEN {heading} THEN 2.0 ELSE 0 END + CASE WHEN {content} THEN 1.0 ELSE 0 END)")
         sql = (
-            "SELECT fts.evidence_id AS evidence_id, "
-            "-1.0 AS score "
+            "SELECT fts.evidence_id AS evidence_id, -(" + " + ".join(score_parts) + ") AS score "
             "FROM knowledge_evidence_fts fts "
             "JOIN knowledge_sources ks ON ks.id = fts.source_id "
-            "WHERE (" + " OR ".join(where_parts) + ") "
+            "WHERE (" + " OR ".join(matched) + ") "
         )
         if source_ids:
             placeholders = ",".join(f":sid_{i}" for i in range(len(source_ids)))
@@ -2081,14 +2090,11 @@ class KnowledgeRepository:
         sql += "AND ks.lifecycle != 'deleting' AND ks.deleted_at IS NULL "
         if not include_archived:
             sql += "AND ks.lifecycle = 'active' "
-        sql += "ORDER BY fts.rowid ASC LIMIT :limit"
+        sql += "ORDER BY score ASC, fts.rowid ASC LIMIT :limit"
         try:
             return list(session.execute(text(sql), params).fetchall())
         except OperationalError as exc:
-            raise SearchError(
-                "fts_query_invalid",
-                "短查询执行失败，请稍后重试",
-            ) from exc
+            raise SearchError("fts_query_invalid", "短查询执行失败，请稍后重试") from exc
 
     def _safe_record_trace(
         self,
@@ -3141,6 +3147,26 @@ def _mark_brief_enqueue_pending_for_snapshot(
     source_row.brief_error_message = ""
 
 
+def _insert_evidence_fts(session: Session, evidence: KnowledgeEvidence, source_title: str) -> None:
+    try:
+        heading = json.loads(evidence.heading_path_json or "[]")
+    except json.JSONDecodeError:
+        heading = []
+    heading_text = " / ".join(str(item) for item in heading) if isinstance(heading, list) else ""
+    if evidence.kind == "asset":
+        content = evidence.search_text
+    else:
+        content = evidence.search_text or evidence.canonical_excerpt
+        prefix = " | ".join(str(item) for item in heading) + " | " if heading else ""
+        content = content.removeprefix(prefix)
+    if not content:
+        return
+    session.execute(text("""
+        INSERT INTO knowledge_evidence_fts (evidence_id, source_id, source_title, heading_path, content)
+        VALUES (:eid, :sid, :stitle, :hpath, :content)
+    """), {"eid": evidence.id, "sid": evidence.source_id, "stitle": source_title,
+           "hpath": heading_text, "content": content})
+
 def commit_extraction(
     session: Session,
     *,
@@ -3183,13 +3209,21 @@ def commit_extraction(
             )
             source_row = session.get(KnowledgeSource, source_id)
             if source_row is not None:
+                active_changed = source_row.active_snapshot_id != existing_snapshot.id
                 source_row.active_snapshot_id = existing_snapshot.id
                 source_row.extraction_status = "extracted"
                 source_row.extraction_error_code = ""
                 source_row.extraction_error_message = ""
-                _mark_brief_outdated_for_snapshot(
-                    session, source_row, existing_snapshot.id
-                )
+                fts_count = session.execute(
+                    text("SELECT COUNT(*) FROM knowledge_evidence_fts WHERE source_id=:sid"),
+                    {"sid": source_id},
+                ).scalar_one()
+                expected_fts = sum(1 for evidence in existing_evidence if evidence.kind != "asset" or evidence.search_text)
+                if active_changed or int(fts_count) != expected_fts:
+                    session.execute(text("DELETE FROM knowledge_evidence_fts WHERE source_id=:sid"), {"sid": source_id})
+                    for evidence in existing_evidence:
+                        _insert_evidence_fts(session, evidence, source_row.display_title or source_row.title_hint)
+                _mark_brief_outdated_for_snapshot(session, source_row, existing_snapshot.id)
             return existing_snapshot, list(existing_evidence)
         # extractor 版本相同但 digest 不同：内部不一致，应当创建新版本而非覆盖。
         raise RuntimeError(
@@ -3294,28 +3328,7 @@ def commit_extraction(
     )
 
     for evidence_row in created:
-        if evidence_row.kind == "asset":
-            fts_content = evidence_row.search_text
-            if not fts_content:
-                continue
-        else:
-            fts_content = evidence_row.search_text or evidence_row.canonical_excerpt
-        session.execute(
-            text(
-                """
-                INSERT INTO knowledge_evidence_fts (
-                    evidence_id, source_id, source_title, heading_path, content
-                ) VALUES (:eid, :sid, :stitle, :hpath, :content)
-                """
-            ),
-            {
-                "eid": evidence_row.id,
-                "sid": evidence_row.source_id,
-                "stitle": source_title,
-                "hpath": evidence_row.heading_path_json,
-                "content": fts_content,
-            },
-        )
+        _insert_evidence_fts(session, evidence_row, source_title)
 
     source_row = session.get(KnowledgeSource, source_id)
     if source_row is not None:

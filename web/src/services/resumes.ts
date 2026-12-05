@@ -55,7 +55,7 @@ export async function deleteResume(id: number): Promise<void> {
 
 export async function matchResume(
   resumeID: number,
-  payload: { jd_text?: string; jd_url?: string; application_id?: number },
+  payload: { jd_text?: string; jd_url?: string; application_id?: number; jd_version_id?: number },
 ): Promise<MatchResumeResponse> {
   const { data } = await http.post<MatchResumeResponse>(`/resumes/${resumeID}/match`, payload);
   return data;

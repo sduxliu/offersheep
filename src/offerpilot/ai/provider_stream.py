@@ -71,11 +71,11 @@ def interruptible_stream(
 
     async def publish(kind: str, value: Any) -> None:
         while True:
+            space.clear()
             try:
                 chunks.put_nowait((kind, value))
                 return
             except Full:
-                space.clear()
                 await space.wait()
 
     async def consume() -> None:
@@ -129,7 +129,7 @@ def interruptible_stream(
                 kind, value = chunks.get(timeout=0.05)
                 loop.call_soon_threadsafe(space.set)
             except Empty:
-                if finished.is_set():
+                if finished.is_set() and chunks.empty():
                     future.result()
                     return
                 continue

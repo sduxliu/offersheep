@@ -109,6 +109,26 @@ def test_natural_chinese_query_recalls_late_terms_and_two_character_names(knowle
     assert any(item["kind"] == "confirmed_note" for item in read(loader, "请解释索引如何改善查询"))
     assert read(loader, "x" * 500 + "紫鹭") == []
 
+def test_note_searches_plain_text_without_duplicate_excerpt_payload(knowledge):
+    sessions, loader, _ = knowledge
+    items = read(loader, "事务一致性")
+    note = next(item for item in items if item["kind"] == "confirmed_note")
+    assert "事务" in json.dumps(note["content"], ensure_ascii=False)
+    assert note["evidence"]
+    assert all("excerpt" not in ref for block in note["content"]["blocks"] for ref in block["evidence_refs"])
+    assert all("content_hash" not in evidence and "snapshot_digest" not in evidence for evidence in note["evidence"])
+
+
+def test_evidence_candidate_includes_source_title(knowledge):
+    sessions, loader, (_, _, source_id) = knowledge
+    with sessions() as session:
+        source = session.get(KnowledgeSource, source_id)
+        source.display_title = "标题专属词"
+        session.commit()
+    assert any(item.get("evidence_id") == "e1" for item in read(loader, "标题专属词"))
+
+
+
 
 def test_relevance_precedes_old_row_order_and_evidence_lane_stays_bounded(knowledge):
     sessions, loader, (_, _, source_id) = knowledge

@@ -9,11 +9,14 @@ import imaplib
 import re
 import ssl
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
-from .extraction import MAX_RAW_BYTES, ParsedMail, parse_mail
+from .extraction import MAX_RAW_BYTES, MailRejected, ParsedMail, parse_mail
 from .diagnostics import ReadDiagnostics, error_code, uid_number
+
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_MONTH_NUMBERS = {name: index for index, name in enumerate(_MONTHS, 1)}
 
 
 class TransportUnavailable(RuntimeError):
@@ -215,9 +218,7 @@ class QQIMAPTransport:
             with self._active_lock:
                 self._active.add(client)
             self._check_cancelled()
-            client.debug = 0  # IMAP debug must never print the LOGIN credential.
-            # imaplib still retains complete commands in its diagnostic ring
-            # even with debug=0. Disable that instance's ring before LOGIN.
+            client.debug = 0
             setattr(client, "_log", lambda *args: None)
             command_log = getattr(client, "_cmd_log", None)
             if isinstance(command_log, dict):
@@ -229,12 +230,14 @@ class QQIMAPTransport:
             client.login(self._address, secret)
             self._check_cancelled()
             return client
+        except TransportUnavailable:
+            if client is not None:
+                self._close(client)
+            raise
         except Exception:
             if client is not None:
                 self._close(client)
-            # Provider errors may include addresses, identifiers or credentials.
             raise TransportUnavailable("mail_connection_failed") from None
-
     def _check_cancelled(self) -> None:
         if self._cancelled.is_set():
             raise TransportUnavailable("mail_cancelled")
@@ -253,10 +256,12 @@ class QQIMAPTransport:
         with self._active_lock:
             self._active.discard(client)
         try:
-            client.logout()
+            if self._cancelled.is_set():
+                client.shutdown()
+            else:
+                client.logout()
         except Exception:
             pass
-
     @staticmethod
     def _select(client: imaplib.IMAP4_SSL, folder: str) -> tuple[str, int]:
         if not folder or any(c in folder for c in '\r\n\x00'):
@@ -325,11 +330,10 @@ class QQIMAPTransport:
             diagnostic.uidvalidity_reset = validity != uidvalidity
             criteria = ["UID", f"{after + 1}:*"]
             if since is not None:
+                # SINCE has day precision; fetch an extra day and exact-filter INTERNALDATE below.
                 cutoff = since.replace(tzinfo=timezone.utc) if since.tzinfo is None else since.astimezone(timezone.utc)
-                # IMAP SINCE has day precision. Verify the exact INTERNALDATE
-                # before fetching BODY, so the earlier same-day mail is not read.
-                criteria.extend(["SINCE", cutoff.strftime("%d-%b-%Y")])
-            self._check_cancelled()
+                search_date = cutoff.date() - timedelta(days=1)
+                criteria.extend(["SINCE", f"{search_date.day:02d}-{_MONTHS[search_date.month - 1]}-{search_date.year:04d}"])
             diagnostic.stage = "search"
             status, result = client.uid("search", *criteria)
             self._check_cancelled()
@@ -345,7 +349,9 @@ class QQIMAPTransport:
             diagnostic.after_until_observed = diagnostic.body_fetched = 0
             messages: list[ParsedMail] = []
             last = after
-            for uid in ids[:max(1, min(limit, 50))]:
+            batch_limit = max(1, min(limit, 50))
+            has_more = len(ids) > batch_limit
+            for uid in ids[:batch_limit]:
                 self._check_cancelled()
                 diagnostic.stage = "metadata"
                 status, size_result = client.uid("fetch", str(uid), "(RFC822.SIZE INTERNALDATE)")
@@ -356,13 +362,24 @@ class QQIMAPTransport:
                 date = re.search(rb'INTERNALDATE "([^"]+)"', size_text)
                 if not date:
                     raise TransportUnavailable("message_date_missing")
-                received = datetime.strptime(date.group(1).decode("ascii"), "%d-%b-%Y %H:%M:%S %z")
+                date_text = date.group(1).decode("ascii")
+                parsed_date = re.fullmatch(
+                    r"\s*(\d{1,2})-([A-Za-z]{3})-(\d{4}) (\d{2}):(\d{2}):(\d{2}) ([+-])(\d{2})(\d{2})",
+                    date_text,
+                )
+                if parsed_date is None or parsed_date.group(2) not in _MONTH_NUMBERS:
+                    raise ValueError("invalid INTERNALDATE")
+                day = int(parsed_date.group(1))
+                year, hour, minute, second = map(int, parsed_date.groups()[2:6])
+                offset = (int(parsed_date.group(8)) * 60 + int(parsed_date.group(9))) * (1 if parsed_date.group(7) == "+" else -1)
+                received = datetime(year, _MONTH_NUMBERS[parsed_date.group(2)], day, hour, minute, second,
+                                    tzinfo=timezone(timedelta(minutes=offset)))
                 diagnostic.metadata_checked += 1
                 upper = until.replace(tzinfo=timezone.utc) if until and until.tzinfo is None else until
                 if upper is not None and received > upper:
-                    # Preserve this UID for the next run. A manual sync must
-                    # not expand its scope as newer mail arrives during work.
+                    # Keep this UID for the next run; newer mail does not widen this run's scope.
                     diagnostic.after_until_observed += 1
+                    has_more = True
                     break
                 if since is not None and received < cutoff:
                     diagnostic.before_since += 1
@@ -381,16 +398,19 @@ class QQIMAPTransport:
                     raise TransportUnavailable("message_fetch_failed")
                 diagnostic.body_fetched += 1
                 diagnostic.stage = "parse"
-                messages.append(parse_mail(literal[1], uid=uid, uidvalidity=validity,
-                                           folder=folder, received_at=received))
+                try:
+                    messages.append(parse_mail(literal[1], uid=uid, uidvalidity=validity,
+                                               folder=folder, received_at=received))
+                except MailRejected:
+                    last = uid
+                    continue
                 last = uid
             diagnostic.stage = "complete"
             diagnostic.messages_returned = len(messages)
             diagnostic.last_uid = last
-            diagnostic.has_more = last < highest
-            return FolderBatch(validity, messages, last, last < highest, diagnostic)
+            diagnostic.has_more = has_more
+            return FolderBatch(validity, messages, last, has_more, diagnostic)
         except TransportUnavailable as exc:
-            # Only a fixed code, never arbitrary exception text, leaves read().
             code = error_code(exc.args[0] if exc.args else None)
             diagnostic.error_code = code
             raise TransportUnavailable(code, diagnostics=diagnostic) from None

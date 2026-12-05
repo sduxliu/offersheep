@@ -8,6 +8,7 @@ interface TodayAction {
 interface TodayEvent {
   id: number;
   scheduled_at: string;
+  status?: string;
 }
 
 interface CompletedApplication {
@@ -78,7 +79,8 @@ export function deriveTodayWorkspace<TAction extends TodayAction, TEvent extends
   const upcomingEvents = events
     .filter((event) => {
       const scheduled = dayjs(event.scheduled_at);
-      return scheduled.isValid() && scheduled.isAfter(current) && !scheduled.isAfter(windowEnd);
+      return !['done', 'cancelled', 'deleted', 'soft_deleted'].includes(event.status ?? '')
+        && scheduled.isValid() && scheduled.isAfter(current) && !scheduled.isAfter(windowEnd);
     })
     .sort((left, right) => dayjs(left.scheduled_at).valueOf() - dayjs(right.scheduled_at).valueOf());
 

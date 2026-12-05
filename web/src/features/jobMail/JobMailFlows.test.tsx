@@ -145,6 +145,16 @@ describe('mandatory mail review in StrictMode', () => {
     expect(container.textContent).toContain('已确认写入');
     expect(document.activeElement).toBe(summary);
   });
+  it('keeps tag text editable while typing separators and previews normalized tags', async () => {
+    await render(review());
+    const tags = container.querySelector('[aria-label="标签"]') as HTMLInputElement;
+    await change(tags, '研发, ');
+    expect(tags.value).toBe('研发, ');
+    await change(tags, '研发, 数据平台');
+    expect(tags.value).toBe('研发, 数据平台');
+    await click(button('预览最终变更'));
+    expect(api.previewJobMail.mock.calls[0][1].edited_fields.tags).toEqual(['研发', '数据平台']);
+  });
   it('invalidates the server preview after edits or changing the application', async () => {
     await render(review()); await click(button('预览最终变更')); await change(container.querySelector('[aria-label="地点"]')!, '新地点'); expect(container.textContent).not.toContain('最终确认摘要');
     await click(button('预览最终变更')); expect(button('确认加入日程').disabled).toBe(false); await change(container.querySelector('[aria-label="目标投递"]')!, '8'); expect(container.textContent).not.toContain('最终确认摘要'); expect(api.confirmJobMail).not.toHaveBeenCalled();

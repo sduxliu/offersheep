@@ -440,7 +440,7 @@ class MockInterviewRepository:
                         tuple(),
                         existing_turn,
                     )
-                if existing_turn.turn_status not in {"awaiting_answer", "generating_question"}:
+                if existing_turn.turn_status == "answered":
                     return None
             else:
                 previous = session.scalar(
@@ -561,6 +561,8 @@ class MockInterviewRepository:
                 raise
             attempt.attempt_status = "provider_unknown"
             attempt.failure_category = "provider_error"
+            if _provider_failure_has_no_side_effect(operation):
+                attempt.provider_lease_until = None
             session.commit()
             session.refresh(attempt)
             return attempt
@@ -1441,3 +1443,6 @@ def _assert_preparation_snapshot(
         raise MockInterviewSourceChanged("mock_interview_source_conflict") from exc
     if canonical_json(current[0]["items"]) != canonical_json(item.get("items")):
         raise MockInterviewSourceChanged("mock_interview_source_conflict")
+
+def _provider_failure_has_no_side_effect(operation: str) -> bool:
+    return operation in {"configuration_error", "connection_error", "client_error"}

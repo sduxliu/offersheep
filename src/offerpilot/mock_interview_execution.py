@@ -214,7 +214,11 @@ class MockInterviewExecutionService:
                     context.transcript_conflict("question", initial=initial),
                 )
             current = self.repository.get_turn(attempt.id, turn_no)
-            assert current is not None
+            if current is None:
+                raise trace.error(
+                    "mock_interview_transcript_conflict",
+                    context.transcript_conflict("question", initial=initial),
+                )
             trace.emit(
                 "success_after_repair" if diagnostic.get("repair_count") else "success",
                 diagnostic,
@@ -247,6 +251,14 @@ class MockInterviewExecutionService:
             proposal, diagnostic = generate_feedback(trace.model, snapshot, list(claim.turns))
         except (MockInterviewProviderError, MockInterviewUnverifiableError) as exc:
             raise self._finalize_failure(trace, claim.provider_call_token, exc) from exc
+        except MockInterviewSourceChanged as exc:
+            trace.emit(
+                "success",
+                {},
+                code="mock_interview_source_conflict",
+                category="source_conflict",
+            )
+            raise trace.error("mock_interview_source_conflict", context.source_conflict) from exc
         outcome = "success_after_repair" if diagnostic.get("repair_count") else "success"
         try:
             record, created = self.repository.complete_feedback(
@@ -260,7 +272,12 @@ class MockInterviewExecutionService:
                 str(diagnostic.get("failure_category", "")),
             )
         except MockInterviewSourceChanged as exc:
-            trace.emit(outcome, diagnostic, code="mock_interview_source_conflict")
+            trace.emit(
+                outcome,
+                diagnostic,
+                code="mock_interview_source_conflict",
+                category="source_conflict",
+            )
             raise trace.error("mock_interview_source_conflict", context.source_conflict) from exc
         if record is None:
             replay, _ = self.repository.get_feedback(attempt.id, key)
@@ -289,13 +306,13 @@ class MockInterviewExecutionService:
             kind="provider" if provider_failure else "contract",
             diagnostic=exc.diagnostic,
         )
-        if provider_failure:
+        if isinstance(exc, MockInterviewProviderError):
             finalization = _mark_mock_interview_failure_state(
                 lambda: self.repository.mark_provider_unknown(
                     trace.attempt.id,
                     trace.revision,
                     provider_token,
-                    trace.stage,
+                    _provider_failure_operation(exc),
                 )
             )
             default_code, default_message = trace.context.provider_failure(trace.stage)
@@ -324,6 +341,19 @@ class MockInterviewExecutionService:
             default_message if code == default_code else _mock_interview_failure_message(code, "")
         )
         return trace.error(code, message)
+
+def _provider_failure_operation(exc: MockInterviewProviderError) -> str:
+    category = str(exc.diagnostic.get("failure_category") or exc.category).casefold()
+    if exc.diagnostic.get("no_side_effect") is True:
+        return "configuration_error"
+    if "config" in category or "credential" in category or "api_key" in category:
+        return "configuration_error"
+    status = exc.diagnostic.get("http_status")
+    if isinstance(status, int) and 400 <= status < 500:
+        return "client_error"
+    if "connection" in category or "connect" in category:
+        return "connection_error"
+    return "provider_error"
 
 
 def _mock_interview_question_schema_fingerprint() -> str:

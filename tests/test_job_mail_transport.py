@@ -180,3 +180,81 @@ def test_stdlib_login_never_retains_plaintext_in_diagnostic_ring(monkeypatch):
     assert client.state == "AUTH"
     assert client._cmd_log == {}
     transport._close(client)
+
+
+def test_open_preserves_transport_unavailable_codes(monkeypatch):
+    class MissingVault:
+        def get(self, reference):
+            raise TransportUnavailable("credential_missing")
+
+    monkeypatch.setattr("imaplib.IMAP4_SSL", FakeProtocol)
+    transport = QQIMAPTransport("synthetic@qq.com", "opaque-reference", enabled=True, vault=MissingVault())
+    with pytest.raises(TransportUnavailable, match="credential_missing"):
+        transport._open()
+
+
+def test_since_search_uses_previous_day_and_empty_filtered_results_have_no_more(monkeypatch):
+    class OldOnly(FakeProtocol):
+        def response(self, name):
+            return name, [b"1" if name == "UIDVALIDITY" else b"4"]
+
+        def uid(self, name, *args):
+            self.commands.append((name, *args))
+            if name == "search":
+                assert args[-1] == "09-Oct-2026"
+                return "OK", [b"1"]
+            if args[1] == "(RFC822.SIZE INTERNALDATE)":
+                return "OK", [b'1 (RFC822.SIZE 500 INTERNALDATE " 5-May-2026 10:00:00 +0800")']
+            return super().uid(name, *args)
+
+    monkeypatch.setattr("imaplib.IMAP4_SSL", OldOnly)
+    transport = QQIMAPTransport("synthetic@qq.com", "opaque-reference", enabled=True, vault=Vault())
+    batch = transport.read("INBOX", "1", 0, since=datetime(2026, 10, 10, tzinfo=timezone.utc))
+    assert batch.messages == []
+    assert batch.last_uid == 1
+    assert not batch.has_more
+
+
+def test_read_skips_rejected_message_and_advances_uid(monkeypatch):
+    from offerpilot.job_mail.extraction import MailRejected, ParsedMail
+
+    class TwoMessages(FakeProtocol):
+        def uid(self, name, *args):
+            self.commands.append((name, *args))
+            if name == "search":
+                return "OK", [b"1 2"]
+            if args[1] == "(RFC822.SIZE INTERNALDATE)":
+                return "OK", [b'1 (RFC822.SIZE 20 INTERNALDATE "05-May-2026 10:00:00 +0800")']
+            return "OK", [(b"message", b"test")]
+
+    monkeypatch.setattr("imaplib.IMAP4_SSL", TwoMessages)
+
+    def parse(raw, *, uid, uidvalidity, folder, received_at):
+        if uid == 1:
+            raise MailRejected("invalid_encoding")
+        return ParsedMail(uid, uidvalidity, folder, "", received_at.isoformat(), "", "", "ok", "fp")
+
+    monkeypatch.setattr("offerpilot.job_mail.transport.parse_mail", parse)
+    transport = QQIMAPTransport("synthetic@qq.com", "opaque-reference", enabled=True, vault=Vault())
+    batch = transport.read("INBOX", "1", 0)
+    assert [item.uid for item in batch.messages] == [2]
+    assert batch.last_uid == 2
+    assert not batch.has_more
+
+
+def test_empty_search_returns_empty_batch_without_more_work(monkeypatch):
+    class Empty(FakeProtocol):
+        def response(self, name):
+            return name, [b"1" if name == "UIDVALIDITY" else b"4"]
+
+        def uid(self, name, *args):
+            if name == "search":
+                return "OK", [b""]
+            raise AssertionError("empty search must not fetch message metadata")
+
+    monkeypatch.setattr("imaplib.IMAP4_SSL", Empty)
+    transport = QQIMAPTransport("synthetic@qq.com", "opaque-reference", enabled=True, vault=Vault())
+    batch = transport.read("INBOX", "1", 0)
+    assert batch.messages == []
+    assert batch.last_uid == 0
+    assert not batch.has_more

@@ -1,6 +1,7 @@
 import json
 import os
 import secrets
+import tempfile
 from pathlib import Path
 from typing import Any, Literal
 
@@ -189,9 +190,18 @@ def load_config(data_dir: Path) -> Config:
 def save_config(data_dir: Path, config: Config) -> None:
     data_dir.mkdir(parents=True, exist_ok=True)
     path = data_dir / "config.json"
-    path.write_text(config.model_dump_json(indent=2) + "\n", encoding="utf-8")
-    path.chmod(0o600)
-
+    content = config.model_dump_json(indent=2) + "\n"
+    fd, temporary_name = tempfile.mkstemp(prefix=".config.", suffix=".tmp", dir=data_dir)
+    temporary_path = Path(temporary_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary_path.chmod(0o600)
+        os.replace(temporary_path, path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
 
 def _infer_provider(base_url: str) -> str:
     lowered = base_url.lower()

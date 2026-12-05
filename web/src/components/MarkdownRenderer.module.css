@@ -1,0 +1,38 @@
+.markdown { min-width: 0; overflow-wrap: anywhere; }
+.markdown p { margin: 0 0 7px; text-wrap: pretty; }
+.markdown p:last-child { margin-bottom: 0; }
+.markdown ul, .markdown ol { margin: 6px 0; padding-left: 20px; }
+.markdown li { margin: 2px 0; }
+.markdown h1, .markdown h2, .markdown h3, .markdown h4, .markdown h5, .markdown h6 { font-weight: 650; line-height: 1.35; margin: 10px 0 6px; text-wrap: balance; }
+.markdown h1 { font-size: 1.55em; }
+.markdown h2 { font-size: 1.35em; }
+.markdown h3 { font-size: 1.2em; }
+.markdown h4 { font-size: 1.1em; }
+.markdown h5 { font-size: 1em; }
+.markdown h6 { font-size: .9em; }
+.markdown a { color: var(--op-primary); }
+.markdown blockquote { margin: 8px 0; padding: 2px 12px; border-left: 3px solid var(--op-primary); color: var(--op-muted); }
+.markdown hr { border: 0; border-top: 1px solid var(--op-border); margin: 12px 0; }
+.markdown img { max-width: 100%; height: auto; border-radius: 8px; }
+.markdown input[type='checkbox'] { margin-right: 6px; accent-color: var(--op-primary); }
+.markdown code { background: var(--chat-tint-soft, var(--surface-sunken)); border: 1px solid var(--op-border); padding: 1px 5px; border-radius: 5px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.codeBlock { position: relative; margin: 8px 0; }
+.codeBlock pre { position: relative; background: var(--op-layout-bg); border: 1px solid var(--op-border); color: var(--op-ink); padding: 28px 12px 12px; border-radius: 10px; overflow-x: auto; margin: 0; font-family: var(--op-font-mono, monospace); }
+.codeBlock pre code { background: transparent; border: none; padding: 0; }
+.language { position: absolute; z-index: 1; top: 7px; left: 12px; color: var(--op-muted); font-size: 11px; }
+.copyBtn { position: absolute; z-index: 2; top: 6px; right: 6px; font-family: var(--op-font-mono, monospace); font-size: 11px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--op-border); background: var(--op-surface); color: var(--op-muted); cursor: pointer; opacity: 0; transition: opacity 0.15s var(--op-ease); }
+.codeBlock:hover .copyBtn, .copyBtn:focus-visible { opacity: 1; }
+.codeBlock pre code.hljs { display: block; padding: 0; }
+.markdown .hljs-keyword, .markdown .hljs-selector-tag, .markdown .hljs-literal { color: var(--op-primary); }
+.markdown .hljs-string, .markdown .hljs-attr { color: var(--op-success, #389e0d); }
+.markdown .hljs-comment, .markdown .hljs-quote { color: var(--op-muted); }
+.tableScroll { width: 100%; max-width: 100%; overflow-x: auto; margin: 8px 0; border: 1px solid var(--op-border); border-radius: 11px; }
+.tableScroll table { border-collapse: separate; border-spacing: 0; font-size: 13px; width: max-content; min-width: 100%; }
+.tableScroll th, .tableScroll td { padding: 8px 12px; text-align: left; border-bottom: 1px solid var(--op-border); white-space: normal; overflow-wrap: anywhere; vertical-align: top; font-variant-numeric: tabular-nums; }
+.tableScroll th { background: var(--chat-tint-soft, var(--surface-sunken)); font-weight: 600; font-size: 12px; color: var(--op-muted); }
+.tableScroll tr:last-child td { border-bottom: none; }
+.preserveWhitespace { white-space: pre-wrap; }
+.compact { font-size: 13px; }
+.compact p { margin-bottom: 5px; }
+.compact h1, .compact h2, .compact h3, .compact h4, .compact h5, .compact h6 { margin: 7px 0 4px; }
+.compact .tableScroll { margin: 5px 0; }

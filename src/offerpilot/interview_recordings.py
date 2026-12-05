@@ -41,9 +41,12 @@ def ffmpeg_available() -> bool:
 
 def _safe_filename(name: str) -> str:
     name = (name or "recording").strip()
-    if not _SAFE_SUFFIX.fullmatch(name):
-        return "recording.bin"
-    return name
+    if _SAFE_SUFFIX.fullmatch(name):
+        return name
+    suffix = Path(name).suffix.lower()
+    if suffix in ACCEPTED_RECORDING_SUFFIX:
+        return f"recording{suffix}"
+    return "recording.bin"
 
 
 class InterviewRecordingStore:
@@ -88,25 +91,108 @@ class InterviewRecordingStore:
             raise InterviewRecordingError("recording_format_unsupported")
         digest = hashlib.sha256(content).hexdigest()
         repository = InterviewRecordingsRepository(self._session_factory)
-        recording = repository.create(
-            RecordingCreate(
-                application_id=application_id,
-                application_event_id=event_id,
-                filename=_safe_filename(filename or "recording.bin"),
-                mime_type=(mime_type or "")[:120],
-                size_bytes=len(content),
-                sha256=digest,
-            )
-        )
+        recording = repository.create(RecordingCreate(application_id, event_id, _safe_filename(filename or "recording.bin"), (mime_type or "")[:120], len(content), digest))
         target = self._root / f"{recording.id}_{digest[:16]}"
-        if not target.exists():
-            self._write_atomic(target, content)
+        try:
+            if not target.exists():
+                self._write_atomic(target, content)
+        except Exception:
+            repository.delete(recording.id)
+            raise
         return recording_json(recording)
+
+    def upload_from_path(
+        self,
+        temp_path: Path,
+        *,
+        size_bytes: int,
+        sha256: str,
+        application_id: int | None,
+        event_id: int | None,
+        filename: str,
+        mime_type: str,
+        note_id: int | None = None,
+    ) -> dict[str, Any]:
+        try:
+            if size_bytes <= 0:
+                raise InterviewRecordingError("recording_empty")
+            if size_bytes > MAX_RECORDING_BYTES:
+                raise InterviewRecordingError("recording_too_large")
+            suffix = Path(filename or "").suffix.lower()
+            if suffix not in ACCEPTED_RECORDING_SUFFIX:
+                raise InterviewRecordingError("recording_format_unsupported")
+            repository = InterviewRecordingsRepository(self._session_factory)
+            recording = repository.create(
+                RecordingCreate(
+                    application_id=application_id,
+                    application_event_id=event_id,
+                    filename=_safe_filename(filename or "recording.bin"),
+                    mime_type=(mime_type or "")[:120],
+                    size_bytes=size_bytes,
+                    sha256=sha256,
+                )
+            )
+            target = self._root / f"{recording.id}_{sha256[:16]}"
+            try:
+                if target.exists():
+                    temp_path.unlink(missing_ok=True)
+                else:
+                    temp_path.replace(target)
+            except Exception:
+                repository.delete(recording.id)
+                raise
+            return recording_json(recording)
+        finally:
+            if temp_path.exists():
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def upload_file(
+        self,
+        file: Any,
+        *,
+        application_id: int | None,
+        event_id: int | None,
+        filename: str,
+        mime_type: str,
+    ) -> dict[str, Any]:
+        temp_path = self._root / f".upload-{uuid4().hex}.tmp"
+        size = 0
+        digest = hashlib.sha256()
+        try:
+            with temp_path.open("wb") as out:
+                while True:
+                    chunk = file.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > MAX_RECORDING_BYTES:
+                        raise InterviewRecordingError("recording_too_large")
+                    digest.update(chunk)
+                    out.write(chunk)
+        except Exception:
+            temp_path.unlink(missing_ok=True)
+            raise
+        return self.upload_from_path(
+            temp_path,
+            size_bytes=size,
+            sha256=digest.hexdigest(),
+            application_id=application_id,
+            event_id=event_id,
+            filename=filename,
+            mime_type=mime_type,
+        )
 
     def _write_atomic(self, target: Path, content: bytes) -> None:
         temp = target.with_name(f".{target.name}.{uuid4().hex}.tmp")
-        temp.write_bytes(content)
-        temp.replace(target)
+        try:
+            temp.write_bytes(content)
+            temp.replace(target)
+        except Exception:
+            temp.unlink(missing_ok=True)
+            raise
 
     def delete(self, recording_id: int) -> None:
         repository = InterviewRecordingsRepository(self._session_factory)
@@ -121,7 +207,7 @@ class InterviewRecordingStore:
             except OSError:
                 pass
 
-    def read_bytes(self, recording_id: int) -> bytes:
+    def resolve_path(self, recording_id: int) -> Path:
         repository = InterviewRecordingsRepository(self._session_factory)
         recording = repository.get(recording_id)
         if recording is None:
@@ -129,7 +215,10 @@ class InterviewRecordingStore:
         path = self._resolve(recording.sha256, recording.id)
         if path is None:
             raise InterviewRecordingError("recording_file_missing")
-        return path.read_bytes()
+        return path
+
+    def read_bytes(self, recording_id: int) -> bytes:
+        return self.resolve_path(recording_id).read_bytes()
 
 
 @dataclass(frozen=True)
@@ -195,10 +284,11 @@ _ASR_EDITABLE = frozenset({"base_url", "model", "language", "enabled", "api_key"
 
 
 def apply_asr_settings_update(current: Any, payload: dict[str, Any]) -> Any:
-    """api_key 为空或缺省时保留原值；clear_api_key=true 时清空。"""
+    """api_key 为空或缺省时保留原值；端点身份改变时不保留旧密钥。"""
     if set(payload) - _ASR_EDITABLE:
         raise ValueError("包含不支持的字段")
     data = current.model_dump()
+    old_url = str(data.get("base_url") or "").strip()
     for field in ("base_url", "model", "language"):
         if field in payload:
             if not isinstance(payload[field], str):
@@ -212,9 +302,40 @@ def apply_asr_settings_update(current: Any, payload: dict[str, Any]) -> Any:
         data["api_key"] = ""
     elif isinstance(payload.get("api_key"), str) and payload["api_key"].strip():
         data["api_key"] = payload["api_key"].strip()
-    local = ("http://127.0.0.1", "http://localhost")
-    if data["base_url"] and not data["base_url"].startswith(("https://", *local)):
-        raise ValueError("服务地址需使用 https（本机地址除外）")
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    provided_new_key = isinstance(payload.get("api_key"), str) and bool(payload["api_key"].strip())
+    if data["base_url"]:
+        parsed = urlsplit(data["base_url"])
+        try:
+            _ = parsed.port
+        except ValueError as exc:
+            raise ValueError("服务地址端口无效") from exc
+        is_https = parsed.scheme == "https"
+        is_local_http = parsed.scheme == "http" and parsed.hostname in {
+            "127.0.0.1",
+            "localhost",
+            "::1",
+        }
+        if not (is_https or is_local_http):
+            raise ValueError("服务地址需使用 https（本机地址除外）")
+        if parsed.username or parsed.password or not parsed.hostname:
+            raise ValueError("服务地址无效")
+        try:
+            addr = ipaddress.ip_address(parsed.hostname)
+        except ValueError:
+            addr = None
+        if addr is not None and addr.is_link_local:
+            raise ValueError("服务地址不允许链路本地地址")
+        if old_url:
+            old_parsed = urlsplit(old_url)
+            old_endpoint = (old_parsed.scheme, old_parsed.hostname, old_parsed.port)
+            new_endpoint = (parsed.scheme, parsed.hostname, parsed.port)
+            if old_endpoint != new_endpoint and not provided_new_key and payload.get("clear_api_key") is not True:
+                data["api_key"] = ""
+    elif old_url and not provided_new_key and payload.get("clear_api_key") is not True:
+        data["api_key"] = ""
     return type(current)(**data)
 
 
@@ -290,20 +411,59 @@ def _probe_duration(path: Path) -> float | None:
         return None
 
 
-def _split_chunks(source: Path, workdir: Path) -> list[Path]:
+def _split_chunks(
+    source: Path,
+    workdir: Path,
+    *,
+    cancel_event: threading.Event | None = None,
+    on_process: Callable[[subprocess.Popen[bytes] | None], None] | None = None,
+) -> list[Path]:
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         return []
+    cmd = [
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
+        "-vn", "-ac", "1", "-ar", "16000", "-f", "segment",
+        "-segment_time", str(CHUNK_SECONDS), "-c:a", "pcm_s16le",
+        str(workdir / "chunk_%04d.wav"),
+    ]
+    if cancel_event is None and on_process is None:
+        try:
+            subprocess.run(  # noqa: S603 - 固定参数列表，无 shell
+                cmd,
+                capture_output=True,
+                timeout=3600,
+                check=True,
+            )
+        except (subprocess.SubprocessError, OSError) as exc:
+            raise InterviewRecordingError("asr_chunk_failed") from exc
+        return sorted(workdir.glob("chunk_*.wav"))
     try:
-        subprocess.run(  # noqa: S603 - 固定参数列表，无 shell
-            [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
-             "-vn", "-ac", "1", "-ar", "16000", "-f", "segment",
-             "-segment_time", str(CHUNK_SECONDS), "-c:a", "pcm_s16le",
-             str(workdir / "chunk_%04d.wav")],
-            capture_output=True, timeout=3600, check=True,
+        proc = subprocess.Popen(  # noqa: S603 - 固定参数列表，无 shell
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
         )
-    except (subprocess.SubprocessError, OSError) as exc:
+    except OSError as exc:
         raise InterviewRecordingError("asr_chunk_failed") from exc
+    if on_process is not None:
+        on_process(proc)
+    try:
+        if cancel_event is not None and cancel_event.is_set():
+            proc.terminate()
+            raise InterviewRecordingError("asr_cancelled")
+        _, _ = proc.communicate(timeout=3600)
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterviewRecordingError("asr_cancelled")
+        if proc.returncode != 0:
+            raise InterviewRecordingError("asr_chunk_failed")
+    except subprocess.TimeoutExpired as exc:
+        proc.kill()
+        proc.wait()
+        raise InterviewRecordingError("asr_chunk_failed") from exc
+    finally:
+        if on_process is not None:
+            on_process(None)
     return sorted(workdir.glob("chunk_*.wav"))
 
 
@@ -314,27 +474,63 @@ class TranscriptionCoordinator:
         self._store = store
         self._lock = threading.Lock()
         self._active: set[int] = set()
+        self._cancel_events: dict[int, threading.Event] = {}
+        self._active_procs: dict[int, subprocess.Popen[bytes]] = {}
+
+    def cancel(self, recording_id: int) -> None:
+        proc: subprocess.Popen[bytes] | None = None
+        with self._lock:
+            event = self._cancel_events.get(recording_id)
+            if event is not None:
+                event.set()
+            proc = self._active_procs.get(recording_id)
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
 
     def start(
         self,
         recording_id: int,
         *,
         load_config: Callable[[], Any],
-        transcribe: TranscribeCall = openai_compatible_transcribe,
-    ) -> None:
+        transcribe: TranscribeCall | None = None,
+    ) -> Any:
+        transcribe_fn = transcribe or openai_compatible_transcribe
         repository = InterviewRecordingsRepository(self._store._session_factory)
         with self._lock:
             if recording_id in self._active:
                 raise InterviewRecordingError("recording_state_conflict")
+            existing = repository.get(recording_id)
+            if existing is None:
+                raise InterviewRecordingError("recording_not_found")
+            if existing.status in {"transcribing", "completed"}:
+                raise InterviewRecordingError("recording_state_conflict")
+            recording = repository.start_transcription(recording_id)
+            if recording is None:
+                raise InterviewRecordingError("recording_not_found")
+            if recording.status != "transcribing":
+                raise InterviewRecordingError("recording_state_conflict")
+            cancel_event = threading.Event()
             self._active.add(recording_id)
-        thread = threading.Thread(
-            target=self._run,
-            args=(recording_id, load_config, transcribe),
-            kwargs={"repository": repository},
-            daemon=True,
-            name=f"asr-{recording_id}",
-        )
-        thread.start()
+            self._cancel_events[recording_id] = cancel_event
+        try:
+            thread = threading.Thread(
+                target=self._run,
+                args=(recording_id, load_config, transcribe_fn),
+                kwargs={"repository": repository, "cancel_event": cancel_event},
+                daemon=True,
+                name=f"asr-{recording_id}",
+            )
+            thread.start()
+        except Exception:
+            with self._lock:
+                self._active.discard(recording_id)
+                self._cancel_events.pop(recording_id, None)
+            repository.fail_transcription(recording_id, "asr_request_failed")
+            raise
+        return recording
 
     def run_inline(
         self,
@@ -354,18 +550,29 @@ class TranscriptionCoordinator:
         transcribe: TranscribeCall,
         *,
         repository: InterviewRecordingsRepository,
+        cancel_event: threading.Event | None = None,
     ) -> None:
         try:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterviewRecordingError("asr_cancelled")
             settings = asr_settings_from_config(load_config())
             if settings is None:
                 raise InterviewRecordingError("asr_unconfigured")
             recording = repository.get(recording_id)
             if recording is None:
                 raise InterviewRecordingError("recording_not_found")
-            audio = self._store.read_bytes(recording_id)
             result = self._transcribe_all(
-                recording_id, repository, settings, audio, recording.filename, transcribe
+                recording_id,
+                repository,
+                settings,
+                recording.filename,
+                transcribe,
+                cancel_event=cancel_event,
             )
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterviewRecordingError("asr_cancelled")
+            if not result.text.strip():
+                raise InterviewRecordingError("asr_empty_transcript")
             repository.complete_transcription(recording_id, result)
         except InterviewRecordingError as exc:
             repository.fail_transcription(recording_id, str(exc))
@@ -374,18 +581,31 @@ class TranscriptionCoordinator:
         finally:
             with self._lock:
                 self._active.discard(recording_id)
+                self._cancel_events.pop(recording_id, None)
+                self._active_procs.pop(recording_id, None)
+
+    def _set_active_proc(
+        self, recording_id: int, proc: subprocess.Popen[bytes] | None
+    ) -> None:
+        with self._lock:
+            if proc is None:
+                self._active_procs.pop(recording_id, None)
+            else:
+                self._active_procs[recording_id] = proc
 
     def _transcribe_all(
         self,
         recording_id: int,
         repository: InterviewRecordingsRepository,
         settings: AsrSettings,
-        audio: bytes,
         filename: str,
         transcribe: TranscribeCall,
+        *,
+        cancel_event: threading.Event | None = None,
     ) -> TranscriptResult:
         if not ffmpeg_available():
             # 无 ffmpeg：整文件单次提交，受服务商单文件大小限制。
+            audio = self._store.read_bytes(recording_id)
             repository.set_progress(recording_id, 1, 0)
             part = transcribe(settings, audio, filename or "recording.bin")
             segments = part["segments"] or (
@@ -399,19 +619,27 @@ class TranscriptionCoordinator:
                 asr_model=settings.model,
                 chunk_count=1,
             )
+        source_path = self._store.resolve_path(recording_id)
         with tempfile.TemporaryDirectory(prefix="offerpilot-asr-") as tmp:
             workdir = Path(tmp)
-            source = workdir / ("source" + (Path(filename or "").suffix.lower() or ".bin"))
-            source.write_bytes(audio)
-            duration = _probe_duration(source)
-            chunks = _split_chunks(source, workdir)
+            duration = _probe_duration(source_path)
+            chunks = _split_chunks(
+                source_path,
+                workdir,
+                cancel_event=cancel_event,
+                on_process=lambda proc: self._set_active_proc(recording_id, proc),
+            )
             if not chunks:
                 raise InterviewRecordingError("asr_chunk_failed")
             repository.set_progress(recording_id, len(chunks), 0)
             texts: list[str] = []
             merged_segments: list[dict[str, Any]] = []
             for index, chunk in enumerate(chunks):
-                part = transcribe(settings, chunk.read_bytes(), chunk.name)
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterviewRecordingError("asr_cancelled")
+                with chunk.open("rb") as handle:
+                    chunk_audio = handle.read()
+                part = transcribe(settings, chunk_audio, chunk.name)
                 offset = float(index * CHUNK_SECONDS)
                 if part["text"]:
                     texts.append(part["text"])

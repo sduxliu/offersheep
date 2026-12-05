@@ -569,3 +569,32 @@ def test_ready_question_replay_with_different_key_is_conflict(tmp_path):
 
     assert response.status_code == 409
     assert response.json()["error_code"] == "mock_interview_turn_idempotency_conflict"
+
+
+def test_answered_question_replay_is_conflict_not_generating_202(tmp_path):
+    client, app_id, event_id, resume_id = _client(tmp_path)
+    base = f"/api/applications/{app_id}/events/{event_id}/mock-interview/attempts"
+    started = client.post(base, json={
+        "resume_id": resume_id,
+        "jd_version_id": 1,
+        "attempt_idempotency_key": "attempt-answered-question-replay",
+        "initial_question_idempotency_key": "question-answered-replay",
+    }).json()
+    attempt_id = started["attempt_id"]
+    answered = client.post(
+        f"{base}/{attempt_id}/turns",
+        json={
+            "turn_no": 1,
+            "answer_text": "我使用 Python 构建过服务。",
+            "turn_idempotency_key": "answer-question-replay",
+        },
+    )
+
+    replay = client.post(
+        f"{base}/{attempt_id}/turns/1/question",
+        json={"question_idempotency_key": "question-answered-replay"},
+    )
+
+    assert answered.status_code == 200
+    assert replay.status_code == 409
+    assert replay.json()["error_code"] == "mock_interview_turn_idempotency_conflict"

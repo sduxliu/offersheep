@@ -118,7 +118,7 @@ def _terms(value: str) -> frozenset[str]:
         if "\u4e00" <= normalized[index] <= "\u9fff"
         and "\u4e00" <= normalized[index + 1] <= "\u9fff"
     }
-    return frozenset(tuple(sorted(latin.union(chinese)))[:512])
+    return frozenset((*sorted(latin)[:512], *sorted(chinese)[:512]))
 
 
 def _split_ascii(value: str) -> list[str]:

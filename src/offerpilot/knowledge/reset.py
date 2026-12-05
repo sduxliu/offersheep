@@ -41,6 +41,11 @@ from offerpilot.config import RuntimeMode
 # Knowledge 表族闭集（reset 范围）。删除顺序：先子表后父表。
 # 该清单是 reset 边界的唯一事实源；绝不包含非 Knowledge 表。
 KNOWLEDGE_RESET_TABLES: tuple[str, ...] = (
+    "knowledge_note_evidence",
+    "knowledge_note_versions",
+    "knowledge_note_mutations",
+    "knowledge_captured_source_metadata",
+    "knowledge_notes",
     "knowledge_evidence_fts",
     "knowledge_retrieval_traces",
     "knowledge_logs",

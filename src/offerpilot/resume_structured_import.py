@@ -207,7 +207,7 @@ def validate_structured_fields(raw_fields: Any, raw_text: str) -> tuple[Structur
             raise ResumeStructureError(
                 "resume_structure_invalid_fields", "分类值和原文依据不能为空。"
             )
-        if evidence not in raw_text:
+        if _normalize_evidence(evidence) not in _normalize_evidence(raw_text):
             raise ResumeStructureError(
                 "resume_structure_invalid_evidence", "原文依据不在当前简历中。"
             )
@@ -219,6 +219,9 @@ def validate_structured_fields(raw_fields: Any, raw_text: str) -> tuple[Structur
 
     _validate_contiguous_indexes(fields)
     return tuple(fields)
+
+def _normalize_evidence(value: str) -> str:
+    return " ".join(value.split())
 
 
 def apply_structured_fields(

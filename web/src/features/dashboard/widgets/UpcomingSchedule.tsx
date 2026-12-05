@@ -14,7 +14,7 @@ export default function UpcomingSchedule({
 }) {
   useLocale();
   const upcoming = events
-    .filter((e) => e.scheduled_at && dayjs(e.scheduled_at).isAfter(dayjs()))
+    .filter((e) => e.scheduled_at && !['done', 'cancelled', 'deleted', 'soft_deleted'].includes(e.status) && dayjs(e.scheduled_at).isAfter(dayjs()))
     .sort((a, b) => dayjs(a.scheduled_at).valueOf() - dayjs(b.scheduled_at).valueOf())
     .slice(0, 5);
 

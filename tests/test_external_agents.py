@@ -378,6 +378,8 @@ def test_reads_coexist_with_reserved_writer_while_proposals_fail_boundedly(env, 
     sessions, service, application, _ = env
     fast_sessions = open_sessions(tmp_path)
     try:
+        with fast_sessions.kw["bind"].connect() as connection:
+            assert connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one() == 5000
         with sessions() as locker:
             locker.connection().exec_driver_sql("BEGIN IMMEDIATE")
             fast_service = ExternalAgentService(fast_sessions, service.connection_id)
@@ -417,6 +419,7 @@ def test_cli_config_does_not_overwrite_existing_files_and_reports_missing_servic
     assert result.exit_code == 0
     original = output.read_bytes()
     assert json.loads(original)[0]["insert"][0]["config"]["transport"] == "stdio"
+    assert json.loads(original)[0]["insert"][0]["config"]["env"] == {"PYTHONUTF8": "1"}
     result = runner.invoke(app, command)
     assert result.exit_code == 2 and output.read_bytes() == original
     result = runner.invoke(

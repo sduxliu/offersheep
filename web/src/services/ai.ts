@@ -7,6 +7,7 @@ export async function analyzeJD(payload: {
   jd_text?: string;
   jd_url?: string;
   application_id?: number;
+  jd_version_id?: number;
 }): Promise<AnalyzeJDResponse> {
   const { data } = await http.post<AnalyzeJDResponse>('/jd/analyze', payload);
   return data;

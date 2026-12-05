@@ -513,7 +513,7 @@
   background: var(--op-primary);
   color: #fff;
   border-top-right-radius: 5px;
-  box-shadow: var(--op-shadow-md);
+  white-space: pre-wrap;
 }
 
 @keyframes opRise {

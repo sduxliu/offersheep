@@ -57,6 +57,7 @@ def _contributor(
     policy: ContributorPolicy,
     items: list[dict[str, object]],
     *,
+    query: str = "",
     source_revision: str | None = None,
 ) -> tuple[ContributorResult, FrozenSource | None]:
     if not policy.enabled:
@@ -72,15 +73,25 @@ def _contributor(
         prefix += "这些是用户为指定面试确认的准备重点，不是长期能力判断。"
     selected: list[dict[str, object]] = []
     covered_evidence: set[str] = set()
-    lane_used: dict[str, int] = {}
+    has_standalone_evidence = name == "knowledge_context" and any(
+        item.get("kind") == "evidence" for item in items
+    )
+    selected_notes = 0
+    selected_evidence = 0
+    evidence_reserve = min(512, policy.max_units // 4) if has_standalone_evidence else 0
     for item in items:
         if item.get("kind") == "evidence" and str(item.get("evidence_id")) in covered_evidence:
             continue
-        lane = str(item.get("kind", ""))
-        item_cost = len(canonical_json(item)) + 1
-        if name == "knowledge_context" and lane_used.get(lane, 0) + item_cost > policy.max_units // 2:
-            continue
-        candidate = {
+        item_budget = policy.max_units
+        if (
+            name == "knowledge_context"
+            and item.get("kind") == "confirmed_note"
+            and has_standalone_evidence
+            and selected_evidence == 0
+            and selected_notes >= 1
+        ):
+            item_budget = max(0, policy.max_units - evidence_reserve)
+        candidate: dict[str, object] = {
             "source": name,
             "version": policy.version,
             **({"source_revision": source_revision} if source_revision else {}),
@@ -88,11 +99,36 @@ def _contributor(
         }
         content = prefix + "\n" + canonical_json(candidate).decode()
         message = FrozenMessage.freeze(Message(role="user", content=content))
-        if len(canonical_json(message.canonical_value())) + 1 <= policy.max_units:
+        if len(canonical_json(message.canonical_value())) + 1 > item_budget and item.get("kind") == "evidence" and isinstance(item.get("excerpt"), str):
+            excerpt = str(item["excerpt"])
+            room = max(0, item_budget - len(canonical_json(message.canonical_value())) + len(excerpt.encode("utf-8")) - 48)
+            terms = [term for term in query.split() if term]
+            hit = next((excerpt.casefold().find(term.casefold()) for term in terms if excerpt.casefold().find(term.casefold()) >= 0), 0)
+            budget_chars = max(1, room // 3)
+            start = max(0, hit - budget_chars // 3)
+            end = min(len(excerpt), start + budget_chars)
+            trimmed = dict(item)
+            trimmed["excerpt"] = excerpt[start:end]
+            trimmed["truncated"] = True
+            item = trimmed
+            candidate["items"] = [*selected, item]
+            content = prefix + "\n" + canonical_json(candidate).decode()
+            message = FrozenMessage.freeze(Message(role="user", content=content))
+            while len(canonical_json(message.canonical_value())) + 1 > item_budget and budget_chars > 1:
+                budget_chars //= 2
+                start = max(0, hit - budget_chars // 3)
+                end = min(len(excerpt), start + budget_chars)
+                trimmed["excerpt"] = excerpt[start:end]
+                candidate["items"] = [*selected, trimmed]
+                content = prefix + "\n" + canonical_json(candidate).decode()
+                message = FrozenMessage.freeze(Message(role="user", content=content))
+        if len(canonical_json(message.canonical_value())) + 1 <= item_budget:
             selected.append(item)
-            lane_used[lane] = lane_used.get(lane, 0) + item_cost
             if item.get("kind") == "confirmed_note":
+                selected_notes += 1
                 covered_evidence.update(str(evidence.get("evidence_id")) for evidence in cast(list[dict[str, object]], item.get("evidence", [])))
+            elif item.get("kind") == "evidence":
+                selected_evidence += 1
     if not selected:
         return ContributorResult(name, "not_applicable", diagnostics={"omitted_count": len(items)}), None
     revision_identity = source_revision or f"{name}:{policy.version}"
@@ -150,10 +186,7 @@ def load_optional_sources(
                 else None
             )
             contributor, source = _contributor(
-                name,
-                policy,
-                items,
-                source_revision=source_revision,
+                name, policy, items, query=query, source_revision=source_revision
             )
             contributors.append(contributor)
             if source is not None:

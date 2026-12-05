@@ -56,6 +56,7 @@ function ReviewContent({ suggestion, onClose, onOpenRecord, onNavigate, onProces
   const [targetEventId, setTargetEventId] = useState<number | undefined>(suggestion.target_event_id ?? undefined);
   const eventsQuery = useQuery({ queryKey: ['events', 'job-mail', applicationId], queryFn: () => listEvents({ application_id: applicationId }), enabled: suggestion.action === 'update_event' && !!applicationId, retry: false });
   const [fields, setFields] = useState<JobMailFields>({});
+  const [tagsDraft, setTagsDraft] = useState<string | null>(null);
   const [preview, setPreview] = useState<JobMailPreview | null>(null);
   const [previewInput, setPreviewInput] = useState<JobMailPreviewInput | null>(null);
   const [error, setError] = useState('');
@@ -243,7 +244,7 @@ function ReviewContent({ suggestion, onClose, onOpenRecord, onNavigate, onProces
         <label className={styles.field}>{t("备注")}<textarea className={styles.textarea} aria-label={t("备注")} rows={2} value={effectiveFields.notes ?? ''} disabled={blocked} onChange={(e) => change('notes', e.target.value)} /></label>
         <details className={styles.disclosure}><summary>{t("轮次、标签与提醒（可选）")}</summary><div className={styles.fieldGrid}>
           <label className={styles.field}>{t("轮次（0 表示未确定）")}<input className={styles.input} aria-label={t("轮次")} type="number" min={0} max={100} step={1} value={effectiveFields.round ?? ''} disabled={blocked} onChange={(e) => change('round', e.target.value ? Number(e.target.value) : undefined)} /></label>
-          <label className={styles.field}>{t("标签（逗号分隔）")}<input className={styles.input} aria-label={t("标签")} value={effectiveFields.tags?.join(', ') ?? ''} disabled={blocked} onChange={(e) => change('tags', e.target.value.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean))} /></label>
+          <label className={styles.field}>{t("标签（逗号分隔）")}<input className={styles.input} aria-label={t("标签")} value={tagsDraft ?? effectiveFields.tags?.join(', ') ?? ''} disabled={blocked} onChange={(e) => { const value = e.target.value; setTagsDraft(value); change('tags', value.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean)); }} /></label>
           <label className={`${styles.field} ${styles.fullWidth}`}>{t("提醒时间（含时区；清空表示移除）")}<input className={styles.input} aria-label={t("提醒时间")} placeholder="2026-10-15T14:30:00+08:00" value={effectiveFields.remind_at ?? ''} disabled={blocked} onChange={(e) => change('remind_at', e.target.value || null)} /></label>
         </div></details>
         <div className={styles.previewAction}>

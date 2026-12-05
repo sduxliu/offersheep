@@ -112,7 +112,7 @@ class WarmConnectionPool:
             connection = sqlite3.connect(
                 self.database, check_same_thread=False, isolation_level=None
             )
-            connection.execute("PRAGMA journal_mode=DELETE")
+            connection.execute("PRAGMA busy_timeout=10000")
             self._queue.put_nowait(connection)
 
     def reserve_nowait(self, work_deadline: float) -> ConnectionLease:

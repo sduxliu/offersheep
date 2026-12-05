@@ -18,7 +18,7 @@ export type OnboardingActionIntent = {
 
 export function onboardingActionIntent(
   action: OnboardingAction,
-  pilotRailAvailable: boolean,
+  contextualPilotRailMode: boolean,
 ): OnboardingActionIntent {
   switch (action) {
     case 'configure_ai':
@@ -28,6 +28,6 @@ export function onboardingActionIntent(
     case 'create_first_application':
       return { openApplicationForm: true };
     case 'send_first_pilot_message':
-      return { focusPilot: true, openPilotDrawer: !pilotRailAvailable };
+      return { focusPilot: true, openPilotDrawer: !contextualPilotRailMode };
   }
 }

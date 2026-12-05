@@ -297,3 +297,76 @@ def test_configured_draft_provider_has_one_attempt_no_tools_and_output_cap(monke
     assert captured[0]["num_retries"] == 0 and captured[0]["timeout"] == 5
     assert captured[0]["max_tokens"] <= 1024
     assert "tools" not in captured[0]
+@pytest.mark.parametrize("event_type", ["written_test", "offer_step", "custom"])
+def test_explicit_reminder_makes_display_only_event_queue_eligible(queue, event_type):
+    sessions, repo, (app_id, event_id) = queue
+    with sessions() as session:
+        event = session.get(ApplicationEvent, event_id)
+        event.event_type = event_type
+        event.subtype = "assessment" if event_type == "written_test" else ""
+        event.scheduled_at = datetime.fromtimestamp(NOW + 7 * 86400, timezone.utc)
+        event.remind_at = datetime.fromtimestamp(NOW, timezone.utc)
+        session.commit()
+    enable(repo, app_id)
+    candidates = repo.reminder_candidates(NOW)
+    assert any(item["event_id"] == event_id and item["reason_code"] == "event_reminder"
+               for item in candidates)
+    assert repo.discover(NOW) == 1
+    assert repo.list_jobs()[0]["event_id"] == event_id
+
+
+def test_begin_quiet_deferral_does_not_consume_claim_attempt(queue):
+    sessions, repo, (app_id, event_id) = queue
+    with sessions() as session:
+        event = session.get(ApplicationEvent, event_id)
+        event.remind_at = datetime.fromtimestamp(NOW, timezone.utc)
+        session.commit()
+    enable(repo, app_id)
+    assert repo.discover(NOW) == 1
+    owner = "quiet-deferral"
+    job_id = repo.claim(owner, NOW)
+    assert job_id is not None
+    repo.update_settings(ProactivePolicyUpdate(expected_revision=repo.settings()["revision"], confirmed=True,
+        settings=ProactivePolicy(enabled=True, reminders_enabled=True, application_ids=[app_id],
+            timezone="UTC", quiet_start_hour=4, quiet_end_hour=5)))
+    assert repo.begin(job_id, owner, NOW) is None
+    with sessions() as session:
+        job = session.get(ProactiveJob, job_id)
+        assert job.state == "pending"
+        assert job.attempt == 0
+
+
+def test_begin_quota_deferral_does_not_consume_claim_attempt(queue):
+    sessions, repo, (app_id, event_id) = queue
+    with sessions() as session:
+        event = session.get(ApplicationEvent, event_id)
+        event.remind_at = datetime.fromtimestamp(NOW, timezone.utc)
+        session.add(ProactiveJob(id="published-today", idempotency_key="published-today",
+            kind="deadline", application_id=app_id, event_id=None, source_digest="old-source",
+            state="succeeded", reason="old reminder", due_at=NOW, expires_at=NOW + 86400,
+            created_at=NOW - 10, published_at=NOW - 10))
+        session.commit()
+    repo.update_settings(ProactivePolicyUpdate(expected_revision=repo.settings()["revision"], confirmed=True,
+        settings=ProactivePolicy(enabled=True, reminders_enabled=True, application_ids=[app_id],
+            max_reminders_per_day=1)))
+    assert repo.discover(NOW) == 1
+    owner = "quota-deferral"
+    job_id = repo.claim(owner, NOW)
+    assert job_id is not None
+    assert repo.begin(job_id, owner, NOW) is None
+    with sessions() as session:
+        job = session.get(ProactiveJob, job_id)
+        assert job.state == "pending"
+        assert job.attempt == 0
+
+
+def test_discover_cleans_retained_result_unknown_jobs(queue):
+    sessions, repo, (app_id, _) = queue
+    with sessions() as session:
+        session.add(ProactiveJob(id="expired-unknown", idempotency_key="expired-unknown",
+            kind="interview_preparation", application_id=app_id, event_id=None, source_digest="old-source",
+            state="result_unknown", reason="unknown", due_at=0, expires_at=1, created_at=NOW - 8 * 86400))
+        session.commit()
+    assert repo.discover(NOW) == 0
+    with sessions() as session:
+        assert session.get(ProactiveJob, "expired-unknown") is None

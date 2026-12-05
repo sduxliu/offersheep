@@ -149,6 +149,18 @@ describe('QuestionBankView question-bank and spaced-review owner', () => {
     expect(host.querySelector<HTMLElement>('[aria-label="今日复习模式"]')?.hidden).toBe(false);
     expect(host.querySelector<HTMLElement>('[aria-label="题库模式"]')?.hidden).toBe(true);
   });
+  it('does not let the hidden review tab consume keyboard shortcuts', async () => {
+    vi.mocked(questionService.listDueQuestions).mockResolvedValue([dueQuestion]);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    await act(async () => root.render(<QueryClientProvider client={queryClient}><QuestionBankView /></QueryClientProvider>));
+    await waitFor(() => expect(questionService.listDueQuestions).toHaveBeenCalled());
+    await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    expect(questionService.submitReview).not.toHaveBeenCalled();
+    clickMode('今日复习');
+    await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    expect(host.textContent).toContain('令牌桶');
+    expect(questionService.submitReview).not.toHaveBeenCalled();
+  });
 
   it('refreshes a prewarmed empty review queue after manually creating a question', async () => {
     vi.mocked(questionService.listDueQuestions)

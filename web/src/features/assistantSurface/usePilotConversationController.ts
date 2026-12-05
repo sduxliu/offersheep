@@ -198,6 +198,7 @@ export function usePilotConversationControllerState(observationEnabled = true) {
   const [conversationId, setConversationId] = useState<number>();
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [requestLoading, setLoading] = useState(false);
+  const [hasStreamingAssistantContent, setHasStreamingAssistantContent] = useState(false);
   const [autoApprove, setAutoApprove] = useState(false);
   const [hasKey, setHasKey] = useState(true);
   const [imageCapability, setImageCapabilityState] = useState<ImageCapability>();
@@ -215,8 +216,11 @@ export function usePilotConversationControllerState(observationEnabled = true) {
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const [confirmPhase, setConfirmPhaseState] = useState<'idle' | 'saving' | 'success' | 'error'>('idle');
   const [lastUndo, setLastUndo] = useState<ChatUndo | null>(null);
-  const [loadingLabel, setLoadingLabel] = useState<string>();
-  const [hasStreamingAssistantContent, setHasStreamingAssistantContent] = useState(false);
+  const [loadingLabelState, setLoadingLabelState] = useState<{ conversationId?: number; label?: string }>({});
+  const loadingLabel = loadingLabelState.conversationId === conversationId ? loadingLabelState.label : undefined;
+  const setLoadingLabel = useCallback((label: string | undefined) => {
+    setLoadingLabelState({ conversationId: requestLoadingConversationIdRef.current, label });
+  }, []);
   const [composerResetKey, setComposerResetKey] = useState(0);
   const [composerDraft, setComposerDraft] = useState('');
   const [followingContext, setFollowingContextState] = useState<PilotPageContext>();
@@ -229,6 +233,7 @@ export function usePilotConversationControllerState(observationEnabled = true) {
   renderedBoundaryRef.current = { snapshot: presentationSnapshot, failed: presentationFailed };
 
   const activeRequestRef = useRef<ActiveConversationRequest | null>(null);
+  const requestLoadingConversationIdRef = useRef<number>();
   const streamingAssistantActiveRef = useRef(false);
   const titleRefreshTimeoutsRef = useRef<number[]>([]);
   const lastConfirmationInputRef = useRef<ConfirmationInput | null>(null);
@@ -271,6 +276,7 @@ export function usePilotConversationControllerState(observationEnabled = true) {
     if (request && ownsRequest) {
       request.controller.abort();
       activeRequestRef.current = null;
+      requestLoadingConversationIdRef.current = undefined;
       setLoading(activeConversationSelectionRef.current !== null);
       taskStateReporterRef.current?.('idle', target.conversation_id);
     }
@@ -315,7 +321,9 @@ export function usePilotConversationControllerState(observationEnabled = true) {
   const visibleExecutionRunning = conversationId !== undefined
     && executionControl.execution?.conversation_id === conversationId
     && executionControl.execution.state === 'running';
-  const loading = requestLoading || (!pending && visibleExecutionRunning);
+  const loading = activeConversationSelectionRef.current !== null
+    || (requestLoading && (requestLoadingConversationIdRef.current === undefined || requestLoadingConversationIdRef.current === conversationId))
+    || (!pending && visibleExecutionRunning);
   const recoveredVisible = Boolean(recoveredProgress?.content && observationEnabled && !pending
     && presentationSnapshot?.conversation_id === conversationId && !presentationFailed
     // An uncertain original subscriber may leave a local prefix behind. Until
@@ -460,6 +468,7 @@ export function usePilotConversationControllerState(observationEnabled = true) {
       ...(confirmationToken ? { confirmationToken } : {}),
     };
     activeRequestRef.current = request;
+    requestLoadingConversationIdRef.current = conversationId;
     setLoading(true);
     taskStateReporterRef.current?.('running', conversationId);
     return request;
@@ -468,6 +477,7 @@ export function usePilotConversationControllerState(observationEnabled = true) {
   const finishActiveRequest = useCallback((request: ActiveConversationRequest): boolean => {
     if (activeRequestRef.current !== request) return false;
     activeRequestRef.current = null;
+    requestLoadingConversationIdRef.current = undefined;
     setLoading(activeConversationSelectionRef.current !== null);
     const conversation = request.execution?.conversation_id ?? request.conversationId;
     const generation = visibleRequestGenerationRef.current;
@@ -568,6 +578,8 @@ export function usePilotConversationControllerState(observationEnabled = true) {
         && !request.controller.signal.aborted && request.visibleGeneration === visibleRequestGenerationRef.current).then(() => undefined),
       onAccepted: (identity) => {
         if (activeRequestRef.current !== request || request.controller.signal.aborted) return;
+        request.conversationId = identity.conversationId;
+        requestLoadingConversationIdRef.current = identity.conversationId;
         if (identity.executionGeneration) {
           request.execution = { turn_id: identity.turnId, conversation_id: identity.conversationId,
             execution_generation: identity.executionGeneration, state: 'running', protocol: identity.protocol };
@@ -640,6 +652,7 @@ export function usePilotConversationControllerState(observationEnabled = true) {
     if (!activeRequest) return false;
     activeRequest.controller.abort();
     activeRequestRef.current = null;
+    requestLoadingConversationIdRef.current = undefined;
     setLoading(activeConversationSelectionRef.current !== null);
     taskStateReporterRef.current?.('idle');
     return true;
@@ -975,6 +988,7 @@ export function usePilotConversationControllerState(observationEnabled = true) {
     lastUndo,
     loading,
     loadingLabel,
+    setLoadingLabel,
     pending,
     pinnedContext,
     pinConversationContext,

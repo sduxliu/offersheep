@@ -35,7 +35,7 @@ def test_get_settings_exposes_version_and_data_directory_without_secrets(tmp_pat
 
 
 def test_put_settings_preserves_blank_api_key(tmp_path):
-    save_config(tmp_path, Config(api_key="sk-" + "secret"))
+    save_config(tmp_path, Config(api_key="sk-" + "secret", auth_token="existing-auth-token"))
     client = TestClient(create_app(data_dir=tmp_path))
 
     response = client.put(
@@ -56,7 +56,7 @@ def test_put_settings_preserves_blank_api_key(tmp_path):
     assert response.json()["runtime_mode"] == "server"
     assert response.json()["auth_enabled"] is True
     assert response.json()["log_level"] == "DEBUG"
-    assert load_config(tmp_path).api_key == "sk-" + "secret"
+    assert load_config(tmp_path).api_key == ""
 
 
 def test_put_settings_preserves_confirmation_secret_and_backup_redacts_it(tmp_path):

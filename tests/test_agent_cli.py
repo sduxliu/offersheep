@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
@@ -153,3 +155,78 @@ def test_review_draft_save_creates_linked_note(monkeypatch, tmp_path):
     assert note["round"] == "二面"
     assert note["questions"] == "- 项目介绍"
     assert "总结：整体顺利" in note["self_reflection"]
+
+
+@pytest.mark.parametrize(("url", "include_token"), [
+    (None, True),
+    ("http://localhost:8099", True),
+    ("http://[::1]:8099", True),
+    ("https://api.example.test", False),
+])
+def test_build_client_loopback_token_is_never_sent_to_external_hosts(
+    monkeypatch, url, include_token
+):
+    captured = {}
+    config = SimpleNamespace(local_port=8123, auth_enabled=True, auth_token="local-secret")
+    monkeypatch.setattr(agent_cli, "load_config", lambda _: config)
+    monkeypatch.setattr(agent_cli, "resolve_data_dir", lambda: None)
+    if url is None:
+        monkeypatch.delenv("OFFERSHEEP_API", raising=False)
+    else:
+        monkeypatch.setenv("OFFERSHEEP_API", url)
+    monkeypatch.setattr(agent_cli.httpx, "Client", lambda **kwargs: captured.update(kwargs) or kwargs)
+    client = agent_cli.build_client()
+    assert client["base_url"] == (url or "http://127.0.0.1:8123")
+    assert ("X-OfferPilot-Token" in client["headers"]) is include_token
+
+
+def test_request_configuration_error_is_structured_json(monkeypatch):
+    monkeypatch.setattr(agent_cli, "build_client", lambda: (_ for _ in ()).throw(ValueError("bad config")))
+    result = runner.invoke(cli_app, ["track", "apps"])
+    assert result.exit_code == 1
+    assert json.loads(result.stderr) == {
+        "ok": False, "error": "请求 OfferSheep 服务失败", "detail": {"type": "ValueError"}
+    }
+
+
+def test_mail_suggestions_and_sync_use_unprocessed_status_and_sync_timeout_fails(monkeypatch):
+    calls = []
+    monkeypatch.setattr(agent_cli, "_request", lambda method, path, **kwargs: calls.append(
+        (method, path, kwargs)) or {"items": []})
+    suggestions = runner.invoke(cli_app, ["track", "mail-suggestions"])
+    assert suggestions.exit_code == 0
+    assert calls[-1][2]["params"]["status"] == "unprocessed"
+    calls.clear()
+    monkeypatch.setattr(agent_cli, "_request", lambda method, path, **kwargs: calls.append(
+        (method, path, kwargs)) or {"id": "run-1"})
+    timed_out = runner.invoke(cli_app, ["track", "mail-sync", "--timeout", "0"])
+    assert timed_out.exit_code == 1
+    assert json.loads(timed_out.stderr)["error"] == "邮箱同步等待超时"
+
+
+def test_review_draft_fills_missing_event_names_and_saves_local_event_date(monkeypatch):
+    calls = []
+    event = {"id": 4, "application_id": 7, "subtype": "二面",
+             "scheduled_at": "2026-01-01T16:30:00Z"}
+
+    def request(method, path, **kwargs):
+        calls.append((method, path, kwargs))
+        if path == "/interview-recordings/3":
+            return {"application_event_id": 4}
+        if path == "/application-events/4":
+            return event
+        if path == "/applications/7":
+            return {"company_name": "样例公司", "position_name": "后端工程师"}
+        if path == "/interview-recordings/3/review-draft":
+            assert kwargs["json"] == {"company": "样例公司", "position": "后端工程师", "round": "二面"}
+            return {"draft": {"summary": "", "self_reflection": "", "questions": "", "difficulty_points": []}}
+        if path == "/applications/7/notes":
+            return {"date": kwargs["json"]["date"]}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(agent_cli, "_request", request)
+    result = runner.invoke(cli_app, ["track", "review-draft", "3", "--save"])
+    assert result.exit_code == 0, result.output
+    note_payload = next(kwargs["json"] for method, path, kwargs in calls if path == "/applications/7/notes")
+    expected = datetime.fromisoformat(event["scheduled_at"].replace("Z", "+00:00")).astimezone().date().isoformat()
+    assert note_payload["date"] == expected

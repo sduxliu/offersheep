@@ -11,6 +11,7 @@ export interface InterviewNote {
   self_reflection: string;
   difficulty_points: string;
   mood: string;
+  content_revision?: number;
   revision: number;
   created_at: string;
 }
@@ -26,6 +27,11 @@ export interface CreateNoteInput {
   self_reflection?: string;
   difficulty_points?: string;
   mood?: string;
+}
+
+export interface NoteBlock {
+  block_id: string;
+  text: string;
 }
 
 export type UpdateNoteInput = CreateNoteInput;

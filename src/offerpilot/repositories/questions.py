@@ -90,11 +90,13 @@ class QuestionsRepository:
             if question is None:
                 return None
             question.category = data.category
+            question.topic = data.topic
             question.difficulty = data.difficulty or "medium"
             question.question = data.question
             question.reference_answer = data.reference_answer
             question.tags = data.tags or []
             question.status = data.status or "new"
+            question.application_id = data.application_id
             question.question_hash = question_hash(data.question)
             session.commit()
             session.refresh(question)

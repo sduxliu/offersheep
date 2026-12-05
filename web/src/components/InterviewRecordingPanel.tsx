@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Button, Progress, Space, Tag, Typography } from 'antd';
+import { Alert, Button, Popconfirm, Progress, Space, Tag, Typography } from 'antd';
 import { ReloadOutlined, RobotOutlined, UploadOutlined } from '@ant-design/icons';
-import { t } from '@/i18n';
+import { t, useLocale } from '@/i18n';
 import {
   createReviewDraft,
   deleteRecording,
@@ -33,6 +33,7 @@ export default function InterviewRecordingPanel({
   onFillDraft,
   getReviewContext,
 }: Props) {
+  useLocale();
   const [recordings, setRecordings] = useState<InterviewRecording[]>([]);
   const [capability, setCapability] = useState<{ enabled: boolean; reason: string } | null>(null);
   const [uploadingPercent, setUploadingPercent] = useState<number | null>(null);
@@ -40,7 +41,7 @@ export default function InterviewRecordingPanel({
   const [followUpSaved, setFollowUpSaved] = useState(false);
   const [draftingId, setDraftingId] = useState<number | null>(null);
   const [draftNotice, setDraftNotice] = useState('');
-  const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recordingsRef = useRef(recordings);
 
   const hasActiveJob = recordings.some((item) => item.status === 'transcribing');
 
@@ -52,6 +53,15 @@ export default function InterviewRecordingPanel({
       /* 单条刷新失败留给下一轮轮询 */
     }
   }, []);
+  const refreshOneRef = useRef(refreshOne);
+  refreshOneRef.current = refreshOne;
+  recordingsRef.current = recordings;
+
+  useEffect(() => {
+    setError('');
+    setDraftNotice('');
+    setFollowUpSaved(false);
+  }, [applicationEventId]);
 
   useEffect(() => {
     if (!applicationEventId) {
@@ -63,37 +73,35 @@ export default function InterviewRecordingPanel({
       .then((items) => {
         if (!cancelled) setRecordings(items);
       })
-      .catch(() => setError(t('录音列表读取失败')));
+      .catch(() => {
+        if (!cancelled) setError(t('录音列表读取失败'));
+      });
     getRecordingCapability()
-      .then((value) => setCapability(value))
-      .catch(() => setCapability({ enabled: false, reason: '' }));
+      .then((value) => {
+        if (!cancelled) setCapability(value);
+      })
+      .catch(() => {
+        if (!cancelled) setCapability({ enabled: false, reason: '' });
+      });
     return () => {
       cancelled = true;
     };
   }, [applicationEventId]);
 
   useEffect(() => {
-    if (!hasActiveJob) {
-      if (pollTimer.current) {
-        clearInterval(pollTimer.current);
-        pollTimer.current = null;
-      }
-      return;
-    }
-    pollTimer.current = setInterval(() => {
-      recordings
+    if (!hasActiveJob) return;
+    let cancelled = false;
+    const timer = setInterval(() => {
+      if (cancelled) return;
+      recordingsRef.current
         .filter((item) => item.status === 'transcribing')
-        .forEach((item) => {
-          void refreshOne(item.id);
-        });
+        .forEach((item) => void refreshOneRef.current(item.id));
     }, POLL_MS);
     return () => {
-      if (pollTimer.current) {
-        clearInterval(pollTimer.current);
-        pollTimer.current = null;
-      }
+      cancelled = true;
+      clearInterval(timer);
     };
-  }, [hasActiveJob, recordings, refreshOne]);
+  }, [hasActiveJob]);
 
   async function handleUpload(file: File) {
     if (!applicationEventId) return;
@@ -170,31 +178,31 @@ export default function InterviewRecordingPanel({
     }
   }
 
+  const fileInputRef = useRef<HTMLInputElement>(null);
   return (
-    <div style={{ margin: '4px 0 18px', padding: 12, border: '1px solid #f0f0f0', borderRadius: 8 }}>
+    <div style={{ margin: '4px 0 18px', padding: 12, border: '1px solid var(--op-border)', borderRadius: 8 }}>
       <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
         <Typography.Text strong>{t('面试录音')}</Typography.Text>
         <Space wrap>
           {applicationEventId ? (
             <>
-              <label>
-                <input
-                  type="file"
-                  accept=".mp3,.m4a,.aac,.wav,.webm,audio/*"
-                  hidden
-                  onChange={(event) => {
-                    const file = event.target.files?.[0];
-                    event.target.value = '';
-                    if (file) void handleUpload(file);
-                  }}
-                />
-                <Button size="small" icon={<UploadOutlined />} loading={uploadingPercent !== null}>
-                  {t('上传录音')}
-                </Button>
-              </label>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".mp3,.m4a,.aac,.wav,.webm,audio/*"
+                hidden
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = '';
+                  if (file) void handleUpload(file);
+                }}
+              />
+              <Button size="small" icon={<UploadOutlined />} loading={uploadingPercent !== null} onClick={() => fileInputRef.current?.click()}>
+                {t('上传录音')}
+              </Button>
               <Button size="small" icon={<ReloadOutlined />} onClick={() => {
                 if (applicationEventId) {
-                  void listRecordings(applicationEventId).then(setRecordings);
+                  void listRecordings(applicationEventId).then(setRecordings).catch(() => setError(t('录音列表读取失败')));
                 }
               }}>
                 {t('刷新')}
@@ -218,7 +226,7 @@ export default function InterviewRecordingPanel({
       ) : null}
 
       {recordings.map((item) => (
-        <div key={item.id} style={{ marginTop: 10, padding: 8, background: '#fafafa', borderRadius: 6 }}>
+        <div key={item.id} style={{ marginTop: 10, padding: 8, background: 'var(--surface-sunken)', borderRadius: 6 }}>
           <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
             <Space wrap>
               <Typography.Text style={{ maxWidth: 260 }} ellipsis>{item.filename}</Typography.Text>
@@ -263,9 +271,9 @@ export default function InterviewRecordingPanel({
                   ) : null}
                 </>
               ) : null}
-              <Button size="small" type="link" danger onClick={() => void handleDelete(item.id)}>
-                {t('删除')}
-              </Button>
+              <Popconfirm title={t('删除这段录音？')} okText={t('删除')} cancelText={t('取消')} okButtonProps={{ danger: true }} onConfirm={() => void handleDelete(item.id)}>
+                <Button size="small" type="link" danger>{t('删除')}</Button>
+              </Popconfirm>
             </Space>
           </Space>
           {item.status === 'transcribing' && item.chunk_count > 0 ? (

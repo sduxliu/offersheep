@@ -686,7 +686,7 @@ class ExtractionWorker:
             # 传入 extractor，供 select_adapters 选择平台适配器。web-article adapter 仅在
             # ingest origin_url 非空时激活；Obsidian/Evernote 由 extractor 扫描结构语法判定。
             origins = self._repository.list_origins(source.id)
-            origin_url = origins[0].origin_url if origins else ""
+            origin_url = min(origins, key=lambda origin: origin.id).origin_url if origins else ""
             extraction = self._extractor.extract(
                 decoded.text,
                 encoding=decoded.encoding,

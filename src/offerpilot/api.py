@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import sqlite3
+import ipaddress
 import zipfile
 from datetime import datetime, timezone
 from dataclasses import dataclass, replace
@@ -15,6 +16,8 @@ from importlib.metadata import PackageNotFoundError, version as package_version
 from io import BytesIO
 from math import isfinite
 from pathlib import Path
+import tempfile
+from urllib.parse import urlsplit
 from secrets import compare_digest
 from time import perf_counter
 from types import SimpleNamespace
@@ -22,10 +25,12 @@ from typing import Any, Callable, Literal, Mapping, Optional, cast
 from uuid import UUID, uuid4
 
 from fastapi import BackgroundTasks, Body, Depends, FastAPI, File, Form, Query, Request, UploadFile
+from starlette.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pypdf import PdfReader
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from offerpilot.companion.fact_read import freeze_fact_read
@@ -83,6 +88,7 @@ from offerpilot.chat_images import ChatImageCollector, ChatImageStore
 from offerpilot.chat_image_routes import image_router, image_capability, image_error, require_image_capability
 from offerpilot.interview_recording_routes import interview_recording_router
 from offerpilot.interview_recordings import InterviewRecordingStore, TranscriptionCoordinator
+from offerpilot.repositories.interview_recordings import InterviewRecordingsRepository
 from offerpilot.image_contracts import ImageInputError, ImageReference, image_ids, image_references
 from offerpilot.job_mail.api import job_mail_origin_guard_response, register_job_mail_routes
 from offerpilot.job_mail.transport import MailTransport
@@ -125,9 +131,15 @@ from offerpilot.config import (
     resolve_data_dir,
     save_config,
 )
-from offerpilot.context_projector.loader import ContextSourceLoader, SourceTemporarilyUnavailable, fetch_rows
+from offerpilot.context_projector.loader import (
+    ContextSourceLoader,
+    SourceTemporarilyUnavailable,
+    fetch_rows,
+)
 from offerpilot.context_projector.contracts import ProjectionError
 from offerpilot.context_projector.budget import PROVIDER_FRAMING_RESERVE
+
+
 from offerpilot.context_sources.binding_scope import frozen_readiness_scope
 from offerpilot.context_sources.readiness import (
     ReadinessContextBinding,
@@ -213,6 +225,7 @@ from offerpilot.product_actions.issuer import (
     ReviewReadinessActionIssuer,
 )
 from offerpilot.product_actions.repository import ProductActionProposalRepository
+from offerpilot.ai.write_operations import LEDGER_KEY_FILENAME
 from offerpilot.review_readiness.repository import (
     ReadinessAdvisoryV1,
     ReadinessSignalRepository,
@@ -1127,6 +1140,7 @@ def create_app(
     session_factory = session_factory_for_data_dir(resolved_data_dir)
     chat_images = ChatImageStore(session_factory, resolved_data_dir)
     interview_recordings_store = InterviewRecordingStore(session_factory, resolved_data_dir)
+    InterviewRecordingsRepository(session_factory).reconcile_interrupted_transcriptions()
     interview_recordings_coordinator = TranscriptionCoordinator(interview_recordings_store)
     image_collector = ChatImageCollector(chat_images)
     app_config = load_config(resolved_data_dir)
@@ -1230,9 +1244,8 @@ def create_app(
         readiness_repository=readiness_signals,
         story_repository=interview_stories,
     )
-    context_source_loader: ContextSourceLoader[Any, Any] = ContextSourceLoader(
-        resolved_data_dir / "data.db"
-    )
+    database_path = resolved_data_dir / "data.db"
+    context_source_loader: ContextSourceLoader[Any, Any] = ContextSourceLoader(database_path)
     journal_engine = None
     if run_recorder_factory is None:
         try:
@@ -2660,7 +2673,10 @@ def create_app(
     def generate_application_material_kit(
         app_id: int, payload: dict[str, Any] = Body(...)
     ) -> JSONResponse:
-        resume_id = int(payload.get("resume_id") or 0)
+        try:
+            resume_id = int(payload.get("resume_id") or 0)
+        except (ValueError, TypeError):
+            return error_response(422, "resume_id must be an integer")
         if resume_id <= 0:
             return error_response(400, "resume_id is required")
         if "jd_text" in payload or "jd_version_id" not in payload:
@@ -2693,9 +2709,12 @@ def create_app(
             return error_response(404, "Resume not found")
         if not resume.parsed_data.strip():
             return error_response(400, "Resume has no text content")
-        jd_analysis_id = (
-            int(payload["jd_analysis_id"]) if payload.get("jd_analysis_id") is not None else None
-        )
+        try:
+            jd_analysis_id = (
+                int(payload["jd_analysis_id"]) if payload.get("jd_analysis_id") is not None else None
+            )
+        except (ValueError, TypeError):
+            return error_response(422, "jd_analysis_id must be an integer")
         if jd_analysis_id is not None and jd_analyses.get(jd_analysis_id) is None:
             return error_response(404, "JD analysis not found")
 
@@ -2743,6 +2762,10 @@ def create_app(
                 "岗位资料已变化，请重新加载后再生成。",
                 code="application_jd_source_conflict",
             )
+        except ValueError:
+            return error_response(404, "Application not found")
+        except IntegrityError:
+            return error_response(409, "Material kit conflicts with an existing record")
         if updated_kit is None:
             return error_response(404, "Material kit not found")
         return JSONResponse(_material_kit_json(updated_kit), status_code=200)
@@ -2764,14 +2787,27 @@ def create_app(
             )
         except ValueError:
             return error_response(400, "content_json must be valid JSON")
+        try:
+            resume_id = (
+                int(payload["resume_id"])
+                if payload.get("resume_id") is not None
+                else existing.resume_id
+            )
+            jd_analysis_id = (
+                int(payload["jd_analysis_id"])
+                if payload.get("jd_analysis_id") is not None
+                else existing.jd_analysis_id
+            )
+        except (ValueError, TypeError):
+            return error_response(422, "resume_id and jd_analysis_id must be integers")
+        if resume_id is not None and resumes.get(resume_id) is None:
+            return error_response(404, "Resume not found")
+        if jd_analysis_id is not None and jd_analyses.get(jd_analysis_id) is None:
+            return error_response(404, "JD analysis not found")
         data = MaterialKitCreate(
             application_id=existing.application_id,
-            resume_id=int(payload["resume_id"])
-            if payload.get("resume_id") is not None
-            else existing.resume_id,
-            jd_analysis_id=int(payload["jd_analysis_id"])
-            if payload.get("jd_analysis_id") is not None
-            else existing.jd_analysis_id,
+            resume_id=resume_id,
+            jd_analysis_id=jd_analysis_id,
             jd_snapshot=existing.jd_snapshot,
             jd_version_id=existing.jd_version_id,
             status=str(payload.get("status") or existing.status),
@@ -3387,7 +3423,13 @@ def create_app(
         event = events.get(event_id)
         if event is None:
             return error_response(404, "Application event not found")
-        return JSONResponse(_event_json(event))
+        application = applications.get(event.application_id)
+        if application is None:
+            return error_response(404, "Application event not found")
+        payload = _event_json(event)
+        payload["company_name"] = application.company_name
+        payload["position_name"] = application.position_name
+        return JSONResponse(payload)
 
     @app.put("/api/application-events/{event_id}")
     def update_application_event(
@@ -3428,7 +3470,10 @@ def create_app(
         now = _parse_rfc3339(str(payload.get("now") or datetime.now(timezone.utc).isoformat()))
         if isinstance(now, JSONResponse):
             return now
-        limit = int(payload.get("limit") or 25)
+        try:
+            limit = int(payload.get("limit") or 25)
+        except (ValueError, TypeError):
+            return error_response(422, "limit must be an integer")
         dispatched = wakeups.dispatch_due(now, limit=limit)
         return JSONResponse({"dispatched": [wakeup_payload(wakeup) for wakeup in dispatched]})
 
@@ -4581,6 +4626,8 @@ def create_app(
         parsed = _question_from_payload(payload, source_type="manual")
         if isinstance(parsed, JSONResponse):
             return parsed
+        if parsed.application_id is not None and applications.get(parsed.application_id) is None:
+            return error_response(404, "Application not found")
         question = questions.create(parsed)
         return JSONResponse(_question_json(question), status_code=201)
 
@@ -4623,6 +4670,8 @@ def create_app(
         parsed = _question_from_payload(payload)
         if isinstance(parsed, JSONResponse):
             return parsed
+        if parsed.application_id is not None and applications.get(parsed.application_id) is None:
+            return error_response(404, "Application not found")
         question = questions.update(question_id, parsed)
         if question is None:
             return error_response(404, "题目不存在")
@@ -4638,7 +4687,10 @@ def create_app(
     def create_question_review(
         question_id: int, payload: dict[str, Any] = Body(...)
     ) -> JSONResponse:
-        rating = int(payload.get("rating") or 0)
+        try:
+            rating = int(payload.get("rating") or 0)
+        except (ValueError, TypeError):
+            return error_response(422, "rating must be an integer")
         if rating < 1 or rating > 3:
             return error_response(400, "rating 需为 1(不会)、2(模糊) 或 3(掌握)")
         result = questions.add_review(question_id, rating, note=str(payload.get("note") or ""))
@@ -4678,32 +4730,35 @@ def create_app(
     async def upload_resume(file: UploadFile | None = File(default=None)) -> JSONResponse:
         if file is None or not file.filename:
             return error_response(400, "file is required")
-        filename = Path(file.filename).name
+        filename = Path(file.filename.replace("\\", "/")).name
         if Path(filename).suffix.lower() != ".pdf":
             return error_response(400, "only .pdf files are supported")
-        data = await file.read()
-        if len(data) > 10 * 1024 * 1024:
-            return error_response(400, "file is too large")
-
+        data = bytearray()
+        while chunk := await file.read(64 * 1024):
+            data.extend(chunk)
+            if len(data) > 10 * 1024 * 1024:
+                return error_response(413, "file is too large")
+        contents = bytes(data)
         try:
-            parsed = _extract_pdf_text(data)
+            parsed = _extract_pdf_text(contents)
         except ValueError:
             return error_response(400, "invalid PDF file")
         parse_status = "text-ready" if parsed.strip() else "parse-failed"
+        safe_basename = re.sub(r"[^A-Za-z0-9._-]", "_", filename) or "resume.pdf"
         resume = resumes.create(
             ResumeCreate(
-                title=Path(filename).stem,
-                name=Path(filename).stem,
+                title=Path(filename).stem or "resume",
+                name=Path(filename).stem or "resume",
                 parsed_data=parsed,
                 parse_status=parse_status,
                 source="upload",
                 content_json={"raw_text": parsed},
             )
         )
-        relative_path = f"resumes/{resume.id}_{filename}"
+        relative_path = f"resumes/{resume.id}_{safe_basename}"
         absolute_path = resolved_data_dir / relative_path
         absolute_path.parent.mkdir(parents=True, exist_ok=True)
-        absolute_path.write_bytes(data)
+        absolute_path.write_bytes(contents)
         updated = resumes.update_file(resume.id, relative_path) or resume
         return JSONResponse(_resume_json(updated), status_code=201)
 
@@ -4937,7 +4992,15 @@ def create_app(
         if not resume.file_path:
             return error_response(404, "resume has no original file")
         absolute_path = resolved_data_dir / resume.file_path
-        if not absolute_path.exists():
+        resumes_root = (resolved_data_dir / "resumes").resolve()
+        if absolute_path.is_symlink():
+            return error_response(404, "file not found on disk")
+        try:
+            resolved_path = absolute_path.resolve(strict=True)
+            resolved_path.relative_to(resumes_root)
+        except (OSError, ValueError):
+            return error_response(404, "file not found on disk")
+        if not resolved_path.is_file():
             return error_response(404, "file not found on disk")
         return FileResponse(
             absolute_path,
@@ -7447,6 +7510,11 @@ def create_app(
                             "turn": _mock_interview_live_turn_json(mock_interviews, current),
                         }
                     )
+                if current is not None and current.turn_status == "answered":
+                    return recovery_error(
+                        "mock_interview_turn_idempotency_conflict",
+                        "该轮问题已回答，不能重新出题。",
+                    )
                 return JSONResponse(
                     {
                         "attempt_id": attempt_id,
@@ -7807,7 +7875,10 @@ def create_app(
         budget_error = _settings_provider_budget_payload_error(payload, current)
         if budget_error is not None:
             return error_response(400, budget_error)
-        providers = _settings_providers_from_payload(payload, current)
+        try:
+            providers = _settings_providers_from_payload(payload, current)
+        except ValueError as exc:
+            return error_response(422, str(exc))
         active_provider_id = str(payload.get("active_provider_id") or current.active_provider_id)
         active = _active_provider_from(providers, active_provider_id)
         fallback_provider_ids = _settings_fallback_provider_ids_from_payload(
@@ -7825,6 +7896,13 @@ def create_app(
         )
         if selection_budget_error is not None:
             return error_response(400, selection_budget_error)
+        if "auth_enabled" in payload and type(payload["auth_enabled"]) is not bool:
+            return error_response(422, "auth_enabled must be a boolean")
+        if "auth_token" in payload and not isinstance(payload["auth_token"], str):
+            return error_response(422, "auth_token must be a string")
+        final_auth_token = payload.get("auth_token", current.auth_token)
+        if payload.get("auth_enabled", current.auth_enabled) and not final_auth_token.strip():
+            return error_response(422, "auth_token is required when authentication is enabled")
         next_config = Config(
             api_key=active.api_key,
             base_url=active.base_url,
@@ -7835,16 +7913,17 @@ def create_app(
             providers=providers,
             fallback_provider_ids=fallback_provider_ids,
             runtime_mode=normalize_runtime_mode(
-                str(payload.get("runtime_mode") or current.runtime_mode),
-                current.runtime_mode,
+                str(payload.get("runtime_mode") or current.runtime_mode), current.runtime_mode
             ),
-            auth_enabled=bool(payload.get("auth_enabled", current.auth_enabled)),
+            auth_enabled=payload.get("auth_enabled", current.auth_enabled),
             auth_token=current.auth_token,
             log_level=str(payload.get("log_level") or current.log_level).upper(),
             onboarding_force_open=current.onboarding_force_open,
             onboarding_dismissed=current.onboarding_dismissed,
             skills=current.skills,
             confirmation_secret=current.confirmation_secret,
+            asr=current.asr,
+            multimodal_provider_id=current.multimodal_provider_id,
         )
         api_key = payload.get("api_key")
         if api_key:
@@ -8997,11 +9076,11 @@ def _runtime_stream_background(
     async def finalize() -> None:
         try:
             if title_latch is not None:
-                title_latch.finalize()
+                await run_in_threadpool(title_latch.finalize)
             await background_tasks()
         finally:
             if on_finished is not None:
-                on_finished()
+                await run_in_threadpool(on_finished)
 
     return finalize
 
@@ -10274,11 +10353,15 @@ def _settings_providers_from_payload(
         if profile.id != active.id:
             providers.append(profile)
             continue
+        new_base_url = str(payload.get("base_url") or profile.base_url)
+        if error := _provider_url_error(new_base_url):
+            raise ValueError(error)
+        same_origin = _provider_origin(new_base_url) == _provider_origin(profile.base_url)
         providers.append(
             profile.model_copy(
                 update={
-                    "api_key": str(api_key) if api_key else profile.api_key,
-                    "base_url": str(payload.get("base_url") or profile.base_url),
+                    "api_key": str(api_key) if api_key else profile.api_key if same_origin else "",
+                    "base_url": new_base_url,
                     "model": str(payload.get("model") or profile.model),
                 }
             )
@@ -10289,8 +10372,12 @@ def _settings_providers_from_payload(
 def _provider_from_payload(
     payload: dict[str, Any], current: AIProviderProfile | None
 ) -> AIProviderProfile:
+    fallback = current if current is not None else AIProviderProfile()
+    base_url = str(payload.get("base_url") or fallback.base_url)
+    if error := _provider_url_error(base_url):
+        raise ValueError(error)
     api_key = payload.get("api_key")
-    preserved_key = current.api_key if current is not None else ""
+    preserve_key = current is not None and _provider_origin(base_url) == _provider_origin(current.base_url)
     same_vision_target = current is not None and all(
         str(payload.get(field) or getattr(current, field)) == getattr(current, field)
         for field in ("provider", "base_url", "model")
@@ -10298,24 +10385,48 @@ def _provider_from_payload(
     return AIProviderProfile(
         id=str(payload.get("id") or (current.id if current is not None else "default")),
         label=str(payload.get("label") or (current.label if current is not None else "Default")),
-        provider=str(
-            payload.get("provider") or (current.provider if current is not None else "openai")
-        ),
-        api_key=str(api_key or preserved_key),
-        base_url=str(payload.get("base_url") or (current.base_url if current is not None else "")),
-        model=str(payload.get("model") or (current.model if current is not None else "")),
-        enabled=bool(payload.get("enabled", current.enabled if current is not None else True)),
+        provider=str(payload.get("provider") or (current.provider if current is not None else "openai")),
+        api_key=str(api_key or (current.api_key if preserve_key and current is not None else "")),
+        base_url=base_url,
+        model=str(payload.get("model") or fallback.model),
+        enabled=_strict_payload_bool(payload, "enabled", current.enabled if current is not None else True),
         context_window=_provider_budget_value(payload, "context_window", current),
         max_output_tokens=_provider_budget_value(payload, "max_output_tokens", current),
-        supports_json_schema=(
-            payload.get(
-                "supports_json_schema",
-                current.supports_json_schema if current is not None else False,
-            )
-            is True
-        ),
+        supports_json_schema=(payload.get("supports_json_schema", current.supports_json_schema if current is not None else False) is True),
         supports_vision=(payload.get("supports_vision", current.supports_vision if same_vision_target and current is not None else False) is True),
     )
+def _strict_payload_bool(payload: dict[str, Any], key: str, default: bool) -> bool:
+    value = payload.get(key, default)
+    if type(value) is not bool:
+        raise ValueError(f"{key} must be a boolean")
+    return value
+
+
+def _provider_origin(value: str) -> tuple[str, str, int | None] | None:
+    try:
+        parsed = urlsplit(value)
+        return parsed.scheme.lower(), (parsed.hostname or "").lower(), parsed.port
+    except ValueError:
+        return None
+
+
+def _provider_url_error(value: str) -> str | None:
+    try:
+        parsed = urlsplit(value)
+        host = parsed.hostname
+        if parsed.scheme.lower() not in {"http", "https"} or not host:
+            return "base_url must use http or https"
+        if parsed.username is not None or parsed.password is not None:
+            return "base_url must not contain userinfo"
+        _ = parsed.port
+    except ValueError:
+        return "base_url is invalid"
+    try:
+        if ipaddress.ip_address(host).is_link_local:
+            return "base_url must not target link-local addresses"
+    except ValueError:
+        pass
+    return None
 
 
 def _provider_budget_value(
@@ -10471,12 +10582,13 @@ def _provider_for_connection_test(
         provider = cfg.provider_by_id(provider_id)
         if provider is None:
             return None, "未找到模型供应商配置"
+        if error := _provider_url_error(provider.base_url):
+            return None, error
         if not provider.api_key:
             return None, "模型供应商尚未配置 API Key"
         if budget_error := _provider_budget_configuration_error(provider):
             return None, budget_error
         return provider, None
-
     raw_provider = payload.get("provider")
     if not isinstance(raw_provider, dict):
         return None, "请提供 provider_id 或临时供应商配置"
@@ -10484,9 +10596,12 @@ def _provider_for_connection_test(
         raw_provider.get("context_window"), raw_provider.get("max_output_tokens")
     ):
         return None, "请先填写有效的上下文窗口和单次最大输出"
-    provider = _provider_from_payload(
-        raw_provider, cfg.provider_by_id(str(raw_provider.get("id") or ""))
-    )
+    try:
+        provider = _provider_from_payload(
+            raw_provider, cfg.provider_by_id(str(raw_provider.get("id") or ""))
+        )
+    except ValueError as exc:
+        return None, str(exc)
     if not provider.api_key:
         return None, "模型供应商尚未配置 API Key"
     if budget_error := _provider_budget_configuration_error(provider):
@@ -10505,19 +10620,37 @@ def _safe_provider_error(error: Exception, providers: list[AIProviderProfile]) -
 def _build_backup_archive(data_dir: Path) -> bytes:
     buffer = BytesIO()
     data_dir.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for path in sorted(data_dir.rglob("*")):
-            if not path.is_file() or path.is_symlink():
-                continue
-            archive_path = path.relative_to(data_dir).as_posix()
-            if archive_path == JOURNAL_KEY_FILENAME or archive_path.startswith(
-                f".{JOURNAL_KEY_FILENAME}."
-            ):
-                continue
-            if archive_path == "config.json":
-                archive.writestr(archive_path, _redacted_backup_config(data_dir))
-                continue
-            archive.write(path, archive_path)
+    with tempfile.TemporaryDirectory(prefix="offerpilot-backup-") as temporary_dir:
+        temporary_root = Path(temporary_dir)
+        with zipfile.ZipFile(buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for path in sorted(data_dir.rglob("*")):
+                if not path.is_file() or path.is_symlink():
+                    continue
+                archive_path = path.relative_to(data_dir).as_posix()
+                name = path.name
+                if name in {JOURNAL_KEY_FILENAME, LEDGER_KEY_FILENAME}:
+                    continue
+                if name.startswith(f".{JOURNAL_KEY_FILENAME}.") or name.startswith(
+                    f".{LEDGER_KEY_FILENAME}."
+                ):
+                    continue
+                if name.endswith((".lock", ".tmp", "-wal", "-shm", "-journal")):
+                    continue
+                if archive_path == "config.json":
+                    archive.writestr(archive_path, _redacted_backup_config(data_dir))
+                elif path.suffix.lower() == ".db":
+                    snapshot = temporary_root / archive_path
+                    snapshot.parent.mkdir(parents=True, exist_ok=True)
+                    source = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+                    destination = sqlite3.connect(snapshot)
+                    try:
+                        source.backup(destination)
+                    finally:
+                        destination.close()
+                        source.close()
+                    archive.write(snapshot, archive_path)
+                else:
+                    archive.write(path, archive_path)
     return buffer.getvalue()
 
 
@@ -10528,6 +10661,8 @@ def _redacted_backup_config(data_dir: Path) -> str:
     payload["confirmation_secret"] = ""
     for provider in payload["providers"]:
         provider["api_key"] = ""
+    if isinstance(payload.get("asr"), dict):
+        payload["asr"]["api_key"] = ""
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
 
 
@@ -10572,38 +10707,51 @@ def _event_create_from_payload(payload: dict[str, Any]) -> ApplicationEventCreat
     event_type = str(payload.get("event_type") or "")
     if not _valid_event_type(event_type):
         return error_response(400, "Invalid event type")
-    duration = int(payload.get("duration_minutes") or 0)
+    subtype = str(payload.get("subtype") or "")
+    if subtype == "assessment" and event_type != "written_test":
+        return error_response(422, "assessment subtype requires written_test event_type")
+    status = str(payload.get("status") or "todo")
+    if status not in {"todo", "done", "cancelled", "scheduled", "pending"}:
+        return error_response(422, "Invalid event status")
+    try:
+        duration = int(payload.get("duration_minutes") or 0)
+        application_id = int(payload.get("application_id") or 0)
+        round_number = int(payload.get("round") or 0)
+    except (ValueError, TypeError):
+        return error_response(422, "event integer fields are invalid")
+    if round_number < 0:
+        return error_response(422, "round must be non-negative")
     if duration <= 0:
-        return error_response(400, "duration_minutes must be greater than 0")
+        return error_response(422, "duration_minutes must be greater than 0")
     scheduled_at_raw = str(payload.get("scheduled_at") or "")
     if not scheduled_at_raw:
-        return error_response(400, "scheduled_at is required")
+        return error_response(422, "scheduled_at is required")
     try:
         scheduled_at = datetime.fromisoformat(scheduled_at_raw.replace("Z", "+00:00"))
     except ValueError:
-        return error_response(400, "scheduled_at must be RFC3339")
+        return error_response(422, "scheduled_at must be RFC3339")
     remind_at_raw = str(payload.get("remind_at") or "")
     remind_at: datetime | None = None
     if remind_at_raw:
         try:
             remind_at = datetime.fromisoformat(remind_at_raw.replace("Z", "+00:00"))
         except ValueError:
-            return error_response(400, "remind_at must be RFC3339")
+            return error_response(422, "remind_at must be RFC3339")
     tags_value = payload.get("tags") or []
     if not isinstance(tags_value, list):
-        return error_response(400, "tags must be an array")
+        return error_response(422, "tags must be an array")
     return ApplicationEventCreate(
-        application_id=int(payload.get("application_id") or 0),
+        application_id=application_id,
         event_type=event_type,
-        subtype=str(payload.get("subtype") or ""),
+        subtype=subtype,
         tags=[str(item) for item in tags_value],
-        round=int(payload.get("round") or 0),
+        round=round_number,
         scheduled_at=scheduled_at,
         duration_minutes=duration,
         location=str(payload.get("location") or ""),
         notes=str(payload.get("notes") or ""),
         remind_at=remind_at,
-        status=str(payload.get("status") or "todo"),
+        status=status,
     )
 
 
@@ -10672,7 +10820,10 @@ def _note_create_from_payload(
 ) -> NoteCreate | JSONResponse:
     app_id = fallback_app_id
     if app_id is None and payload.get("application_id") is not None:
-        app_id = int(payload["application_id"])
+        try:
+            app_id = int(payload["application_id"])
+        except (TypeError, ValueError):
+            return error_response(422, "application_id must be an integer")
     company = str(payload.get("company") or "")
     position = str(payload.get("position") or "")
     if app_id is not None:
@@ -11252,10 +11403,12 @@ def _offer_create_from_payload(
     company_name = str(payload.get("company_name") or "")
     position_name = str(payload.get("position_name") or "")
     status = str(payload.get("status") or "")
-    base_monthly = int(payload.get("base_monthly") or 0)
-    months_per_year = int(payload.get("months_per_year") or 0)
-    signing_bonus = int(payload.get("signing_bonus") or 0)
-
+    try:
+        base_monthly = int(payload.get("base_monthly") or 0)
+        months_per_year = int(payload.get("months_per_year") or 0)
+        signing_bonus = int(payload.get("signing_bonus") or 0)
+    except (ValueError, TypeError):
+        return error_response(422, "offer monetary fields must be integers")
     if months_per_year == 0:
         months_per_year = fallback_months
     if not company_name.strip():
@@ -11270,7 +11423,10 @@ def _offer_create_from_payload(
         return error_response(422, "invalid status")
 
     raw_application_id = payload.get("application_id")
-    application_id = int(raw_application_id) if raw_application_id is not None else None
+    try:
+        application_id = int(raw_application_id) if raw_application_id is not None else None
+    except (ValueError, TypeError):
+        return error_response(422, "application_id must be an integer")
     return OfferCreate(
         application_id=application_id,
         company_name=company_name,
@@ -11809,14 +11965,20 @@ def _question_from_payload(
         return error_response(400, "题目内容不能为空")
     tags_value = payload.get("tags") or []
     tags = [str(item) for item in tags_value] if isinstance(tags_value, list) else []
+    try:
+        application_id = int(payload["application_id"]) if payload.get("application_id") is not None else None
+    except (ValueError, TypeError):
+        return error_response(422, "application_id must be an integer")
     return QuestionCreate(
         category=str(payload.get("category") or "").strip(),
+        topic=str(payload.get("topic") or "").strip(),
         difficulty=_normalize_difficulty(str(payload.get("difficulty") or "medium")),
         question=text,
         reference_answer=str(payload.get("reference_answer") or "").strip(),
         tags=tags,
         source_type=source_type or str(payload.get("source_type") or "manual"),
         status=str(payload.get("status") or "new"),
+        application_id=application_id,
     )
 
 
@@ -11932,16 +12094,19 @@ def _resume_sample(sample_id: str) -> dict[str, Any] | None:
 def _extract_pdf_text(data: bytes) -> str:
     try:
         reader = PdfReader(BytesIO(data))
+        if reader.is_encrypted:
+            raise ValueError("encrypted PDF file")
+        if len(reader.pages) > 50:
+            raise ValueError("PDF exceeds page limit")
+        page_text: list[str] = []
+        for page in reader.pages:
+            text = page.extract_text() or ""
+            text = text.strip()
+            if text:
+                page_text.append(text)
+        return "\n".join(page_text).strip()
     except Exception as exc:
         raise ValueError("invalid PDF file") from exc
-
-    page_text: list[str] = []
-    for page in reader.pages:
-        text = page.extract_text() or ""
-        text = text.strip()
-        if text:
-            page_text.append(text)
-    return "\n".join(page_text).strip()
 
 
 def _material_kit_prompt(company: str, position: str, resume_text: str, jd_text: str) -> str:

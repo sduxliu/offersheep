@@ -34,4 +34,5 @@ export interface AnalyzeJDResponse {
   application_id?: number;
   jd_source: string;
   result: JDAnalysisResult;
+  jd_version_id?: number;
 }
