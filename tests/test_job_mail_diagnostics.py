@@ -26,6 +26,7 @@ class Protocol:
         self.commands = []
         self.failure = None
         self.dates = {"1": "09-Oct-2026 01:00:00 +0000", "2": "09-Oct-2026 13:00:00 +0000"}
+        self.sizes = {}
         self.subject = "面试邀请"
         self.body = "公司：合成公司\n岗位：测试\n面试2026-10-15T15:00:00+08:00\n时长：30分钟"
 
@@ -49,7 +50,7 @@ class Protocol:
         if args[1] == "(RFC822.SIZE INTERNALDATE)":
             if self.failure == "date":
                 date = SENTINEL
-            return "OK", [f'1 (RFC822.SIZE 500 INTERNALDATE "{date}")'.encode()]
+            return "OK", [f'1 (RFC822.SIZE {self.sizes.get(uid, 500)} INTERNALDATE "{date}")'.encode()]
         if self.failure == "body":
             return "NO", [SENTINEL.encode()]
         raw = EmailMessage()
@@ -110,6 +111,27 @@ def test_dates_generation_and_limit_are_bounded_observations(transport):
     assert limited.diagnostics.batch_limit_deferred == 100
     assert len(json.dumps(limited.diagnostics.safe_dict())) < 700
     assert not any(isinstance(value, list) for value in limited.diagnostics.safe_dict().values())
+
+
+def test_oversized_message_is_skipped_and_counted_instead_of_failing_the_folder(transport):
+    instance, protocol = transport
+    protocol.ids = b"1 2 3"
+    protocol.dates["1"] = "09-Oct-2026 12:30:00 +0000"
+    protocol.dates["3"] = "09-Oct-2026 13:30:00 +0000"
+    protocol.sizes["2"] = 2_000_000
+    batch = instance.read("INBOX", "1", 0, since=SINCE, until=UNTIL)
+    observation = batch.diagnostics.safe_dict()
+    assert observation["stage"] == "complete" and observation["error_code"] is None
+    assert observation["oversized_skipped"] == 1
+    assert observation["metadata_checked"] == 3
+    assert observation["body_fetched"] == observation["messages_returned"] == 2
+    assert [message.uid for message in batch.messages] == [1, 3]
+    assert batch.last_uid == 3
+    # The oversized body is never fetched; the messages after it still are.
+    bodies = [command[1] for command in protocol.commands
+              if command[0] == "fetch" and command[2] == "(INTERNALDATE BODY.PEEK[])"]
+    assert bodies == ["1", "3"]
+    assert len(json.dumps(observation)) < 700
 
 
 @pytest.mark.parametrize(("failure", "stage", "code"), [

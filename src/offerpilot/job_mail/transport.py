@@ -342,6 +342,7 @@ class QQIMAPTransport:
             diagnostic.eligible_uids = len(ids)
             diagnostic.batch_limit_deferred = max(0, len(ids) - max(1, min(limit, 50)))
             diagnostic.metadata_checked = diagnostic.before_since = 0
+            diagnostic.oversized_skipped = 0
             diagnostic.after_until_observed = diagnostic.body_fetched = 0
             messages: list[ParsedMail] = []
             last = after
@@ -369,7 +370,11 @@ class QQIMAPTransport:
                     last = uid
                     continue
                 if int(size_match.group(1)) > MAX_RAW_BYTES:
-                    raise TransportUnavailable("message_too_large")
+                    # Advance past it: failing here left the cursor stuck on the
+                    # same message, so every later sync failed the whole folder.
+                    diagnostic.oversized_skipped += 1
+                    last = uid
+                    continue
                 self._check_cancelled()
                 diagnostic.stage = "body"
                 status, data = client.uid("fetch", str(uid), "(INTERNALDATE BODY.PEEK[])")

@@ -53,6 +53,9 @@ class ReadDiagnostics:
     uid_filtered: int | None = None
     eligible_uids: int | None = None
     batch_limit_deferred: int | None = None
+    # Messages above the raw size cap: skipped so one large mail cannot block
+    # the folder. Counted only; which message is never recorded.
+    oversized_skipped: int | None = None
     metadata_checked: int | None = None
     before_since: int | None = None
     after_until_observed: int | None = None
