@@ -16,6 +16,8 @@
 
 ## 2. 同步与未知结果
 
+2026-12-20 核对：[agent_cli.mail_sync](../../../src/offerpilot/agent_cli.py) 注册 `oc track mail-sync`，发起同步并轮询结果。超大邮件跳过计数查 [transport.py](../../../src/offerpilot/job_mail/transport.py) 中的 `oversized_skipped`。同步不代表用户确认建议。
+
 `start_sync` → 保存 run/范围版本/预算状态 → 后台 `_execute` → transport 读文件夹 → `_process_mail` → [extraction](../../../src/offerpilot/job_mail/extraction.py) / [model_adapter](../../../src/offerpilot/job_mail/model_adapter.py) → 建议与证据。
 
 - `_fenced` 检查连接、scope_version、owner、租约、取消与服务停止；迟到结果必须重新通过检查才发布。

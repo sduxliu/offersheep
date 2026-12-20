@@ -1,4 +1,4 @@
-# OfferPilot Agent 工作指南
+# OfferSheep Agent 工作指南
 
 ## 0. 指令与授权边界
 
@@ -45,7 +45,7 @@
 - `docs/architecture/knowledge-system.md`（Knowledge、Memory、Pilot retrieval 或练习消费相关改动）
 - `docs/python-rewrite-contract.md`
 - `docs/p0-release-checklist.md`
-- `docs/superpowers/specs/*`
+- [文档导航](docs/README.md)中的相关现行规格和历史设计，按功能检索
 
 ## 5. 代码改动规则
 
@@ -94,8 +94,11 @@
 
 ## 8. 技能工作流
 
+- 行为变更按 dev-loop 进入 OpenSpec。规划放 `openspec/changes/<name>/`，归档后以 `openspec/specs/` 已覆盖的行为为准。本体与验证放 `docs/flow/YYYY-MM-DD-<name>/`。纯文档按文档规范处理。
+- Web 交互回归可从根目录执行 `npm --prefix web run build && npm --prefix web run test:simplification`（Bash 或 PowerShell 7）。需可用的隔离 Chromium，配置见[浏览器验收](web/tests/simplification/README.md)。健康结果为构建成功、各场景 PASS、报告 status 为 passed，失败退出非零。
+
 - 工作流以结果为准：需求明确、范围局部时可以直接实施；有重要设计取舍时先讨论方案，跨模块或存在顺序依赖时先明确计划。不为了流程补写固定格式材料，也不省略必要验证和审查。
-- 按上级指令和任务匹配使用可读取的技能；不把安装整套 Superpowers 作为前置条件。设计取舍可用 `brainstorming`，实施计划可用 `writing-plans`；行为变更和 bugfix 优先先复现/写回归测试再修复，排错可用 `systematic-debugging`，完成前用 `verification-before-completion` 核验证据。
+- 按上级指令和任务匹配使用可读取的技能；不把安装整套 Superpowers 作为前置条件。设计取舍可用 `brainstorming`，实施计划可用 `writing-plans`；行为变更和 bugfix 先复现或写失败测试再修复，排错可用 `systematic-debugging`，完成前用 `verification-before-completion` 核验证据。
 - 审查按 §7 风险触发，可用 `requesting-code-review` 或等价独立审查；技能名称、子代理数量和固定文档格式本身不是通过条件。
 - 纯文档整理可直接审计、编辑和验证，不机械套用产品设计审批、完整代码计划或 TDD。已授权实施不因技能的执行方式选择题再次暂停；技能不能新增审批门槛。
 - 技能缺失或不适用时说明，并采用最接近的手工流程；不能因此略过必要的安全或业务验证。

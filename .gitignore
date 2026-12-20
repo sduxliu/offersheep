@@ -62,6 +62,8 @@ build/
 # Docs 默认按本地工件忽略,跟踪 SSOT 与公开学习内容。
 # SSOT 边界以 docs/architecture/documentation-rules.md 为准。
 docs/*
+!docs/README.md
+!docs/flow/
 !docs/architecture/
 !docs/archive/
 !docs/learn/

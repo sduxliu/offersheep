@@ -1,6 +1,6 @@
 # OfferPilot Harness 评估体系调研与第一版设计
 
-日期：2026-10-12；实施状态更新于 2026-10-13。P0 与 S1–S4 已完成工程实施及针对性验收，见[交付记录](./harness-p0-verification-20261012.md)。P1、P2、P3 条件执行能力及 S5 工程已实现，最终快照验收进行中；真实观察已执行，人工质量标注、裁判校准和正式基线批准仍待完成。当前命令和边界见[操作指南](./harness-core-operations.md)。原设计核对基线为 `0dd52e2b`，最初产品调研基线为 `5b9605ba`；[P1 方案](./harness-evaluation-p1-implementation.md)、[P2/P3 与 S5 方案](./harness-evaluation-p2-p3-implementation.md)和[原 P0 方案](./harness-evaluation-p0-implementation.md)保留为施工契约，工程实现不代表已获发布资格。
+日期：2026-10-12；实施状态更新于 2026-10-13。P0 与 S1–S4 已完成工程实施及针对性验收，见[交付记录](../archive/verification/harness-p0-verification-20261012.md)。P1、P2、P3 条件执行能力及 S5 工程已实现，最终快照验收进行中；真实观察已执行，人工质量标注、裁判校准和正式基线批准仍待完成。当前命令和边界见[操作指南](./harness-core-operations.md)。原设计核对基线为 `0dd52e2b`，最初产品调研基线为 `5b9605ba`；[P1 方案](./harness-evaluation-p1-implementation.md)、[P2/P3 与 S5 方案](./harness-evaluation-p2-p3-implementation.md)和[原 P0 方案](./harness-evaluation-p0-implementation.md)保留为施工契约，工程实现不代表已获发布资格。
 
 建议在现有验收上增加一个仓库内的评估核心：用版本化业务场景驱动真实 OfferPilot 接口，独立检查数据库、授权过程与结果交付，重复运行并比较两个版本。第一版使用现有 Python、Pydantic、HTTPX 和 pytest；Pydantic Evals 保留为可选适配，暂不部署评估平台。
 

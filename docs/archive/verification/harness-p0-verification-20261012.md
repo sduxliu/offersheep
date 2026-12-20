@@ -1,6 +1,6 @@
 # Harness P0 实施与验证记录
 
-日期：2026-10-12。对应[实施方案](harness-evaluation-p0-implementation.md) T1–T7 和 §19 S1–S4；命令见[开发指南](harness-p0-development.md)。实现与针对性验证完成，未进行完整发布验收，报告均保留 `release_eligible=false`。
+日期：2026-10-12。对应[实施方案](../../architecture/harness-evaluation-p0-implementation.md) T1–T7 和 §19 S1–S4；命令见[开发指南](../../architecture/harness-p0-development.md)。实现与针对性验证完成，未进行完整发布验收，报告均保留 `release_eligible=false`。
 
 ## 1 交付与快照
 

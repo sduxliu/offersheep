@@ -1,6 +1,6 @@
 # OfferPilot Harness P0 实施方案
 
-日期：2026-10-12。状态：P0 实现与针对性验证已完成；交付快照、原始证据、独立审查及未运行的完整发布门禁见[验证记录](harness-p0-verification-20261012.md)，命令见[开发指南](harness-p0-development.md)。本文保留施工时的任务与验收契约；依据已通过评审的[体系设计](./harness-evaluation-design.md)。代码核对基线为 `5b9605bab343c4f95ede2c0c61ecd47bb7d923a1`，设计修订基线为 `60603143`。
+日期：2026-10-12。状态：P0 实现与针对性验证已完成；交付快照、原始证据、独立审查及未运行的完整发布门禁见[验证记录](../archive/verification/harness-p0-verification-20261012.md)，命令见[开发指南](harness-p0-development.md)。本文保留施工时的任务与验收契约；依据已通过评审的[体系设计](./harness-evaluation-design.md)。代码核对基线为 `5b9605bab343c4f95ede2c0c61ecd47bb7d923a1`，设计修订基线为 `60603143`。
 
 P0 与 S1–S4 的交付快照为 `0dd52e2b`；剩余开发见 [P1 核心场景与真实模型](harness-evaluation-p1-implementation.md)及 [P2/P3 比较门禁与 S5 选测细化](harness-evaluation-p2-p3-implementation.md)。下文未完成措辞按施工时状态阅读，不覆盖验收记录。
 
@@ -493,4 +493,4 @@ S4 交付同时提供当前仓库分类完整度、fallback 清单、实际计�
 
 未决工程风险集中在 T2 的观察完整性、插桩干扰、跨版本 bootstrap，以及 S1–S4 的映射完备性与结果复用边界；它们有明确探针和阻断条件。Harness P0 完成后再按体系设计安排阶段 P1/P2，不在本期以真实模型、自然租约或发布门禁扩大验收承诺。
 
-初始设计提交仅包含实施方案、配套增量选测设计与体系设计同步。后续实施已完成代码、观察器 PoC、选测器及针对性回归；实际快照、命令与限制见[验证记录](harness-p0-verification-20261012.md)。破坏性变化：无。
+初始设计提交仅包含实施方案、配套增量选测设计与体系设计同步。后续实施已完成代码、观察器 PoC、选测器及针对性回归；实际快照、命令与限制见[验证记录](../archive/verification/harness-p0-verification-20261012.md)。破坏性变化：无。

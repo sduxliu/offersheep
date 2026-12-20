@@ -66,7 +66,7 @@ ADR-0001 SQLite SSOT
 
 - 新增/修改接口、模块、协议、跨包约定、依赖方向
 - 领域红线落地(application_events、context_type/ref、auth gate 等)
-- 完成迭代功能后,把 `docs/superpowers/specs|plans/` 浓缩为 ADR
+- 迭代后按[文档规范](../documentation-rules.md)判断是否涉及架构决策。仅将有长期影响的架构取舍写入 ADR。
 
 ## 必填段
 
