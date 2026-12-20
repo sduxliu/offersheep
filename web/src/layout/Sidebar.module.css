@@ -145,6 +145,50 @@
   }
 }
 
+/* AppShell stacks the navigation above the scrollable workspace at 700px. */
+@media (max-width: 700px) {
+  .sidebar {
+    width: 100%;
+    height: auto;
+    flex-flow: row wrap;
+    gap: 4px;
+    padding: 6px 8px;
+    border-right: 0;
+    border-bottom: 1px solid var(--op-border);
+  }
+
+  .brand, .groupLabel, .mascotSlot {
+    display: none;
+  }
+
+  .group, .utility {
+    flex-direction: row;
+    flex: 1 0 auto;
+    margin: 0;
+    padding: 0;
+  }
+
+  .navItem, .utilityButton {
+    flex: 1 0 auto;
+    justify-content: center;
+    width: auto;
+    gap: 4px;
+    padding: 6px;
+  }
+
+  .label {
+    flex: initial;
+  }
+}
+
+@media (max-width: 480px) {
+  .group:first-of-type { flex-basis: 100%; }
+  .navItem { position: relative; flex-direction: column; gap: 2px; }
+  .navItem :global(.ant-badge) { position: absolute; top: 3px; right: 6px; }
+  .group:not(:first-of-type) .navItem { flex-direction: row; }
+  .navItem, .utilityButton { font-size: 13px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .navItem,
   .utilityButton {

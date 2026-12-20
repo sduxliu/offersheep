@@ -1343,41 +1343,6 @@ body {
     flex-direction: column !important;
   }
 
-  .op-sidebar {
-    width: 100% !important;
-    min-height: auto;
-    max-width: 100%;
-    flex-direction: row !important;
-    align-items: center;
-    gap: 6px !important;
-    overflow-x: auto;
-    padding: 10px 12px !important;
-    border-right: none !important;
-    border-bottom: 1px solid var(--op-border);
-    scrollbar-width: none;
-  }
-
-  .op-sidebar::-webkit-scrollbar {
-    display: none;
-  }
-
-  .op-sidebar > div:first-child {
-    flex: 0 0 auto;
-    padding: 0 10px 0 0 !important;
-  }
-
-  .op-sidebar > button {
-    flex: 0 0 auto;
-    min-height: 40px;
-    white-space: nowrap;
-  }
-
-  .op-sidebar > div:last-child {
-    flex: 0 0 auto;
-    flex-direction: row !important;
-    margin-top: 0 !important;
-  }
-
   .op-app-main {
     width: 100% !important;
   }

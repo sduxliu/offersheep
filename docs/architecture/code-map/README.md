@@ -31,6 +31,10 @@
 | 模型设置、认证、技能、引导、备份、桌面更新 | [设置与桌面地图](settings-desktop.md) → 配置、公共入口、CLI、原生进程与安装保护 | [设置测试](../../../tests/test_settings_api.py)、[认证测试](../../../tests/test_auth_api.py) |
 | 工作台、今日行动、下一步、后台主动任务、Wakeup | [工作台与任务地图](workbench-automation.md) → 页面聚合、只读候选、主动队列与标记派发 | [候选测试](../../../tests/test_reminder_candidates.py)、[队列测试](../../../tests/test_proactive_queue.py) |
 
+### 导航与设置回归（2026-12-20）
+
+[Sidebar](../../../web/src/layout/Sidebar.tsx) 和 [CommandPalette](../../../web/src/layout/CommandPalette.tsx) 复用 [MODULE_NAV 与 MODULE_TABS](../../../web/src/layout/navigation.ts)。页签搜不到时查 `mergeDestinationCommands` 和 [键盘测试](../../../web/src/layout/CommandPalette.accessibility.test.tsx)。窄屏先查 [Sidebar 样式](../../../web/src/layout/Sidebar.module.css) 和 [浏览器首屏命中检查](../../../web/tests/simplification/run.mjs)。
+
 ## 3. 共用的定位方法
 
 多数 HTTP handler 仍集中在 [api.py](../../../src/offerpilot/api.py) 的 `create_app` 内；部分功能通过 `register_*_routes` 注册。先读前端 service 的真实路径，再搜索路由，不假设每个业务已有独立 router 文件。
@@ -57,6 +61,6 @@ rg -n 'duplicate_question|missing_latest_turn_evidence' src/offerpilot/ai/mock_i
 - 地图保存“业务词汇 → 入口 → 调用关系 → 关键规则所在位置 → 测试”，不复制整份 PRD、接口字段表或所有函数。
 - 功能页说明正常链路、失败/恢复分支，以及每个阶段要查看的标识和状态。
 - 代码旁注释解释局部判断的业务原因、不变量和副作用边界，并回链功能页。避免逐行翻译代码，也不把暂时推测写成业务规则。
-- 需求依据沿用 [AGENTS §4](../../../AGENTS.md#4-事实源) 的飞书及相关实施契约；本地图不成为另一份产品事实源。[Python rewrite 契约](../../python-rewrite-contract.md)及教程的历史基线不能当作当前全量接口目录。
+- 需求依据沿用 [AGENTS §4](../../../AGENTS.md#4-事实源) 的当前要求和本地契约，飞书仅供历史参考；本地图不成为另一份产品事实源。[Python rewrite 契约](../../python-rewrite-contract.md)及教程的历史基线不能当作当前全量接口目录。
 
 同步维护要求见[文档规范：业务代码地图](../documentation-rules.md#7-业务代码地图与就近注释)。新增深层页面时必须从本页或对应业务页可达。

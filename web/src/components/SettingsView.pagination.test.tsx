@@ -24,11 +24,17 @@ vi.mock('@tanstack/react-query', () => ({
 }));
 
 vi.mock('@/services/chat', () => ({
+  SETTINGS_QUERY_KEY: ['settings'],
   exportBackup: mocks.exportBackup,
   getLogs: mocks.getLogs,
   getSettings: mocks.getSettings,
   getSettingsBackup: mocks.getSettingsBackup,
 }));
+
+// These independent cards fetch their own settings on mount.
+vi.mock('@/features/companionPersona/CompanionPersonaSettings', () => ({ default: () => null }));
+vi.mock('@/features/companionLife/CompanionLifeSettings', () => ({ default: () => null }));
+vi.mock('./AsrSettingsCard', () => ({ default: () => null }));
 
 const { default: SettingsView } = await import('./SettingsView');
 

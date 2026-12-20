@@ -1,10 +1,11 @@
+import { companionText, useCompanionName } from '@/features/companionPersona/useCompanionName';
 import { t, useLocale, getLocale } from '@/i18n';
-import { useEffect, useMemo, useState } from 'react';
-import { Modal, Input, List } from 'antd';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Modal, Input, List, type InputRef } from 'antd';
 import type { Application } from '@/types/application';
 import type { PipelineInsight } from '@/lib/pipelineInsights';
 import workflowStyles from '@/components/ui/WorkflowSurface.module.css';
-import { MODULE_NAV, type ViewMode } from './navigation';
+import { MODULE_NAV, MODULE_TABS, type ViewMode } from './navigation';
 
 export interface Command {
   key: string;
@@ -132,11 +133,14 @@ export default function CommandPalette({
   onRunPipelineAction,
 }: Props) {
   useLocale();
+  const companionName = useCompanionName();
+  const inputRef = useRef<InputRef>(null);
   const [q, setQ] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
 
   useEffect(() => {
-    if (!open) setQ('');
+    if (open) inputRef.current?.focus();
+    else setQ('');
   }, [open]);
 
   useEffect(() => {
@@ -148,22 +152,26 @@ export default function CommandPalette({
       { key: 'add', label: t("添加投递"), hint: t("动作"), run: () => { onAddApplication(); onClose(); } },
       { key: 'resume-library', label: t("打开简历库"), hint: t("简历"), destination: 'resumes', aliases: [t("新建简历")], run: () => { onOpenResume(); onClose(); } },
       ...(onUploadResume ? [{ key: 'uploadResume', label: t("上传简历"), hint: t("PDF 到简历库"), run: () => { onUploadResume(); onClose(); } }] : []),
-      { key: 'haru', label: t("问 Haru"), hint: t("助手"), run: () => { onOpenChat(); onClose(); } },
+      { key: 'haru', label: companionText(t("问 Haru"), companionName), aliases: [t("问 Haru")], hint: t("助手"), run: () => { onOpenChat(); onClose(); } },
       ...(onOpenPilot ? [{ key: 'pilot', label: t("打开 Pilot 工作区"), hint: t("助手"), run: () => { onOpenPilot(); onClose(); } }] : []),
       { key: 'settings', label: t("打开设置"), hint: t("设置"), destination: 'settings', run: () => { onOpenSettings(); onClose(); } },
       ...buildPipelineNavigationCommands(onNavigate, onClose),
-      ...MODULE_NAV.map((item) => ({
+      // Keep tab names searchable while preserving the primary command for each view.
+      ...MODULE_NAV.flatMap((item) => [
+        { key: item.key, label: item.label, view: item.defaultView },
+        ...MODULE_TABS[item.key].map((tab) => ({ ...tab, key: `tab-${tab.view}` })),
+      ]).map((item) => ({
         key: `nav-${item.key}`,
         label: t("前往 {value0}", { value0: item.label }),
         hint: t("导航"),
-        destination: item.defaultView,
+        destination: item.view,
         run: () => {
-          onNavigate(item.defaultView);
+          onNavigate(item.view);
           onClose();
         },
       })),
     ]),
-    [onAddApplication, onOpenResume, onUploadResume, onOpenChat, onOpenPilot, onOpenSettings, onNavigate, onClose, getLocale()]
+    [onAddApplication, onOpenResume, onUploadResume, onOpenChat, onOpenPilot, onOpenSettings, onNavigate, onClose, companionName, getLocale()]
   );
 
   const kw = q.trim().toLowerCase();
@@ -198,6 +206,8 @@ export default function CommandPalette({
   }, [open, activeItem?.key]);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
+    // Candidate selection belongs to the IME, including the final Enter on WebKit.
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (items.length === 0) return;
@@ -212,8 +222,9 @@ export default function CommandPalette({
   };
 
   return (
-    <Modal open={open} onCancel={onClose} footer={null} closable={false} width={520} styles={{ body: { padding: 0 } }}>
+    <Modal open={open} afterOpenChange={(visible) => { if (visible) inputRef.current?.focus(); }} onCancel={onClose} footer={null} closable={false} width={520} styles={{ body: { padding: 0 } }}>
       <Input
+        ref={inputRef}
         autoFocus
         role="combobox"
         aria-autocomplete="list"

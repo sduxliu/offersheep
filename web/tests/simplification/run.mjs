@@ -10,7 +10,6 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
-import { loadHaruAssetExpectations, observeHaruAssets } from '../../../desktop/live2d-assets.mjs';
 import { createSimplificationFixture, knowledgeTitle, referenceTitle, frozenEvidence, allowedWrites, isDomainWriteAttempt, isContentFreePresenceRequest } from './fixture-api.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -37,7 +36,7 @@ report.source.dist = {};
 for (const file of ['index.html', ...(await readdir(path.join(dist, 'assets'))).filter(file => /\.(js|css)$/.test(file)).map(file => `assets/${file}`)]) {
   report.source.dist[file] = hash(await readFile(path.join(dist, file)));
 }
-let haruAssetExpectations;
+let spritePath, spriteHash;
 let browser;
 const counts = (api, method, pathname) => api.requests.filter(request => request.method === method && request.path === pathname);
 const writes = api => api.requests.filter(isDomainWriteAttempt);
@@ -163,7 +162,17 @@ async function runCase(name, options, work) {
   });
   await context.routeWebSocket('**/*', socket => { result.forbiddenNetwork.push(`WebSocket ${socket.url()}`); socket.close(); });
   const page = await context.newPage();
-  const haruAssets = observeHaruAssets(page, { origin, expected: haruAssetExpectations });
+  const responses = [];
+  page.on('response', response => {
+    if (response.url() === origin + spritePath) {
+      responses.push(response.body().then(bytes => response.ok() && hash(bytes) === spriteHash, () => false));
+    }
+  });
+  async function verifySprite() {
+    await eventually(() => responses.length > 0, 'Sheep sprite was not requested');
+    const matches = await Promise.all(responses);
+    return { path: spritePath, sha256: spriteHash, status: matches.every(Boolean) ? 'passed' : 'failed' };
+  }
   page.setDefaultTimeout(12000);
   page.on('pageerror', error => result.pageErrors.push(error.message));
   page.on('console', message => { if (['error', 'warning'].includes(message.type())) result.console.push({ level: message.type(), text: message.text() }); });
@@ -171,22 +180,20 @@ async function runCase(name, options, work) {
   console.log(`START ${name}`);
   try {
     await work({ page, api, check, result, snap: label => screenshot(page, result, label) });
-    result.live2dAssets = await haruAssets.finish();
+    result.sheepSprite = await verifySprite();
     check('No unmocked API endpoint', api.unexpected.length === 0, JSON.stringify(api.unexpected));
     check('No external network or websocket attempt', result.forbiddenNetwork.length === 0, JSON.stringify(result.forbiddenNetwork));
     check('No uncaught browser runtime error', result.pageErrors.length === 0, JSON.stringify(result.pageErrors));
     check('Every write is explicitly synthetic or validated content-free presence', api.requests.filter(request => request.method !== 'GET')
       .every(request => allowedWrites.has(`${request.method} ${request.path}`) || isContentFreePresenceRequest(request)));
-    assert.equal(result.live2dAssets.status, 'passed', 'All four Haru responses must complete with source/dist bytes');
+    assert.equal(result.sheepSprite.status, 'passed', 'Sheep sprite responses must complete with source/dist bytes');
     result.status = 'passed'; console.log(`PASS ${name}`);
   } catch (error) {
-    result.live2dAssets ||= await haruAssets.finish();
     result.status = 'failed'; result.error = error.stack || String(error);
     report.failures.push({ name, error: result.error }); console.error(`FAIL ${name}: ${error.message}`);
     await screenshot(page, result, 'failure').catch(error => { result.screenshotError = String(error); });
     await writeFile(path.join(output, `${name}-failure-dom.txt`), await page.locator('body').innerText().catch(() => 'DOM unavailable'));
   } finally {
-    haruAssets.dispose();
     api.releaseAll();
     result.apiRequests = api.requests; result.unmockedApi = api.unexpected; result.finishedAt = new Date().toISOString();
     await context.tracing.stop({ path: path.join(output, `${name}-trace.zip`) });
@@ -197,7 +204,11 @@ async function runCase(name, options, work) {
 }
 
 try {
-  haruAssetExpectations = await loadHaruAssetExpectations({ sourceRoot: path.join(root, 'public'), servedRoot: dist });
+  const sprites = (await readdir(path.join(dist, 'assets'))).filter(name => /^sheep-sprite-[\w-]+\.png$/.test(name));
+  assert.equal(sprites.length, 1, 'Expected one built sheep sprite');
+  spritePath = '/assets/' + sprites[0];
+  spriteHash = hash(await readFile(path.join(root, 'src/features/pilotMascot/assets/sheep-sprite.png')));
+  assert.equal(hash(await readFile(path.join(dist, spritePath))), spriteHash, 'Sheep sprite source/dist mismatch');
   const executablePath = process.env.CHROMIUM_PATH || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
   browser = await chromium.launch({ ...(executablePath ? { executablePath } : {}), headless: true, args: ['--no-sandbox'] });
   report.browser = { engine: 'Chromium', version: browser.version(), headless: true, executablePath: executablePath || 'Playwright managed Chromium' };
@@ -255,8 +266,15 @@ try {
   });
 
   await runCase('ai-provider-drafts', {}, async ({ page, api, check, snap }) => {
-    await go(page, 'settings'); await openAI(page);
+    await go(page, 'settings');
+    const speechModel = page.locator('#asr_model');
+    await inputIs(speechModel, 'synthetic-asr', 'Speech model initializes independently');
+    await page.locator('label[for="asr_model"]').click();
+    check('Speech label focuses its own model', await speechModel.evaluate(node => node === document.activeElement));
+    await speechModel.fill('speech-only');
+    await openAI(page);
     check('Advanced provider list starts collapsed', !(await page.getByTestId('ai-provider-list').isVisible()));
+    check('Speech edits leave provider intact', await page.locator('#model').inputValue() === 'model-one');
     await page.locator('#model').fill('draft-one');
     await page.getByText('多供应商管理（高级）', { exact: true }).click();
     await textButton(page.getByTestId('ai-provider-list'), '编辑供应商').nth(1).click();
@@ -294,11 +312,27 @@ try {
     await snap('saved-provider');
   });
 
+  await runCase('tab-search', {}, async ({ page, check }) => {
+    for (const [label, view] of [['刷题', 'questions'], ['我的经历', 'reviews'], ['参考知识', 'knowledge'], ['今日待办', 'reminders']]) {
+      await go(page, 'dashboard');
+      await page.keyboard.press('Control+k');
+      const input = page.getByRole('combobox');
+      await input.fill(label);
+      await page.getByRole('option').waitFor();
+      await input.press('Enter');
+      await eventually(() => new URL(page.url()).searchParams.get('view') === view, label);
+      await page.getByRole('dialog').waitFor({ state: 'hidden' });
+      check(label, new URL(page.url()).searchParams.get('view') === view);
+    }
+  });
+
   await runCase('commands-and-history', {}, async ({ page, api, check, snap }) => {
     await go(page, 'dashboard');
     for (const [query, destination] of [['设置', '打开设置'], ['Offer', '打开 Offer 中心']]) {
       await page.getByRole('button', { name: '快速打开', exact: true }).click();
-      const input = page.getByRole('combobox'); await input.fill(query);
+      const input = page.getByRole('combobox');
+      await eventually(() => input.evaluate(node => node === document.activeElement), 'Search receives focus on every open');
+      await page.keyboard.insertText(query);
       await page.getByRole('option').filter({ has: page.getByText(destination, { exact: true }) }).waitFor();
       check(`${query}: destination appears once`, await page.getByRole('option').count() === 1);
       await input.press('Escape'); await page.getByRole('dialog').waitFor({ state: 'hidden' });
@@ -379,6 +413,12 @@ try {
     check('Practice entry and return do not invoke models or create fake records', writes(api).length === 0);
     await page.setViewportSize({ width: 430, height: 932 });
     await snap('narrow-entry');
+    const practiceButton = home.getByRole('button', { name: '快速模拟', exact: true });
+    check('Practice is reachable in the first viewport', await practiceButton.evaluate(node => {
+      const rect = node.getBoundingClientRect();
+      return rect.top >= 0 && rect.bottom <= innerHeight && rect.height > 0
+        && node.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+    }));
     check('Practice entry has no document horizontal overflow', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2));
   });
 

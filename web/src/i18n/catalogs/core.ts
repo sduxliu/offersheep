@@ -330,8 +330,6 @@ const messages: Record<string, string> = {
   "重置位置": "Reset position",
   "系统已开启减少动态效果，Haru 将以静态方式显示。": "Your system has reduced motion enabled. Haru will appear without animation.",
   "Haru 会遵循系统的减少动态效果设置。": "Haru follows your system's reduced-motion setting.",
-  "Haru character © Live2D Inc.，依据官方样例数据条款使用。": "Haru character © Live2D Inc. Used under the official sample data terms.",
-  "查看 Live2D 样例与许可说明": "View Live2D samples and license information",
   "语音": "Voice",
   "高级与诊断": "Advanced and diagnostics",
   "最近的本地运行日志。": "Recent local runtime logs.",

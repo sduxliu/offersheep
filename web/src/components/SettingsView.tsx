@@ -1,3 +1,4 @@
+import { companionText, useCompanionName } from '@/features/companionPersona/useCompanionName';
 import { SETTINGS_QUERY_KEY } from '@/services/chat';
 import CompanionPersonaSettings from '@/features/companionPersona/CompanionPersonaSettings';
 import CompanionLifeSettings from '@/features/companionLife/CompanionLifeSettings';
@@ -50,6 +51,7 @@ export default function SettingsView({
   systemReducedMotion = false,
 }: Props) {
   const locale = useLocale();
+  const companionName = useCompanionName();
   const queryClient = useQueryClient();
   const [localeSaving, setLocaleSaving] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
@@ -186,13 +188,13 @@ export default function SettingsView({
             </span>
             <div>
               <Typography.Title id="pilot-mascot-settings-title" level={4} style={panelTitleStyle}>
-                {t("Haru 与外观")}</Typography.Title>
+                {companionText(t("Haru 与外观"), companionName)}</Typography.Title>
               <Typography.Text style={{ color: 'var(--op-muted)' }}>
-                {t("调整 Haru 在桌面工作区的显示、大小、位置和动态效果。")}</Typography.Text>
+                {companionText(t("调整 Haru 在桌面工作区的显示、大小、位置和动态效果。"), companionName)}</Typography.Text>
             </div>
           </Space>
           <Switch
-            aria-label={t("显示 Haru")}
+            aria-label={companionText(t("显示 Haru"), companionName)}
             checked={pilotMascotVisible}
             onChange={onPilotMascotVisibleChange}
           />
@@ -208,7 +210,7 @@ export default function SettingsView({
           <label style={preferenceFieldStyle}>
             <span style={preferenceLabelStyle}>{t("角色大小")}</span>
             <Select
-              aria-label={t("Haru 角色大小")}
+              aria-label={companionText(t("Haru 角色大小"), companionName)}
               value={pilotMascotZoom}
               onChange={onPilotMascotZoomChange}
               options={[0.8, 0.9, 1, 1.1, 1.2, 1.3].map((value) => ({
@@ -221,7 +223,7 @@ export default function SettingsView({
           <label style={preferenceFieldStyle}>
             <span style={preferenceLabelStyle}>{t("动画级别")}</span>
             <Select
-              aria-label={t("Haru 动画级别")}
+              aria-label={companionText(t("Haru 动画级别"), companionName)}
               value={pilotMascotAnimationLevel}
               onChange={(value) => onPilotMascotAnimationLevelChange(value)}
               options={[
@@ -236,20 +238,15 @@ export default function SettingsView({
         <div>
           <Button
             icon={<ReloadOutlined />}
-            aria-label={t("重置 Haru 位置")}
+            aria-label={companionText(t("重置 Haru 位置"), companionName)}
             onClick={onPilotMascotResetPosition}
           >
             {t("重置位置")}</Button>
         </div>
         <Typography.Text role="status" style={{ color: 'var(--op-muted)', fontSize: 12 }}>
           {systemReducedMotion
-            ? t("系统已开启减少动态效果，Haru 将以静态方式显示。")
-            : t("Haru 会遵循系统的减少动态效果设置。")}
-        </Typography.Text>
-        <Typography.Text style={{ color: 'var(--op-muted)', fontSize: 12 }}>
-          {t("Haru character © Live2D Inc.，依据官方样例数据条款使用。")}{' '}
-          <a href="https://www.live2d.com/en/learn/sample/" target="_blank" rel="noreferrer">
-            {t("查看 Live2D 样例与许可说明")}</a>
+            ? companionText(t("系统已开启减少动态效果，Haru 将以静态方式显示。"), companionName)
+            : companionText(t("Haru 会遵循系统的减少动态效果设置。"), companionName)}
         </Typography.Text>
       </section>
 

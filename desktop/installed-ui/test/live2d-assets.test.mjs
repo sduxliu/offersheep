@@ -5,7 +5,6 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { HARU_ASSET_PATHS, loadHaruAssetExpectations, observeHaruAssets } from '../../live2d-assets.mjs';
 
 const origin = 'http://127.0.0.1:4175';
@@ -63,9 +62,9 @@ async function fileFixture(t) {
   return roots;
 }
 
-test('reference manifest binds exactly four production model references and public source bytes', async () => {
-  const sourceRoot = fileURLToPath(new URL('../../../web/public/', import.meta.url));
-  const references = await loadHaruAssetExpectations({ sourceRoot, servedRoot: sourceRoot });
+test('legacy manifest binds the four model references to their fixture bytes', async t => {
+  const { sourceRoot, servedRoot } = await fileFixture(t);
+  const references = await loadHaruAssetExpectations({ sourceRoot, servedRoot });
   assert.deepEqual(references.map(asset => asset.path), HARU_ASSET_PATHS);
   for (const asset of references) {
     const body = await readFile(path.join(sourceRoot, asset.path.slice(1)));
@@ -272,14 +271,14 @@ test('invalid contracts and unbounded timeouts are rejected before observation',
 test('browser asset completion is awaited before all existing final safety guards', async () => {
   const source = await readFile(new URL('../../../web/tests/simplification/run.mjs', import.meta.url), 'utf8');
   const work = source.indexOf('    await work({ page, api, check, result, snap:');
-  const finish = source.indexOf('    result.live2dAssets = await haruAssets.finish();', work);
+  const finish = source.indexOf('    result.sheepSprite = await verifySprite();', work);
   const guards = [
     'No unmocked API endpoint',
     'No external network or websocket attempt',
     'No uncaught browser runtime error',
     'Every write is explicitly synthetic or validated content-free presence',
   ].map(label => source.indexOf(`    check('${label}'`, work));
-  const assetAssertion = source.indexOf("    assert.equal(result.live2dAssets.status, 'passed'", work);
+  const assetAssertion = source.indexOf("    assert.equal(result.sheepSprite.status, 'passed'", work);
   const passed = source.indexOf("    result.status = 'passed';", work);
   const ordered = [work, finish, ...guards, assetAssertion, passed];
   assert.ok(ordered.every(position => position >= 0));

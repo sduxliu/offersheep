@@ -6,6 +6,8 @@
 
 ## 1. 设置与认证
 
+2026-12-20 核对：[SettingsView](../../../web/src/components/SettingsView.tsx) 打开 AI 设置时隐藏原设置页，仍保留 [AsrSettingsCard](../../../web/src/components/AsrSettingsCard.tsx)。转写表单独立命名，避免标签命中供应商字段。回归见 [ai-provider-drafts](../../../web/tests/simplification/run.mjs)。
+
 | 用户说法 | 前端 / API / 实现 | 排查边界与测试 |
 |---|---|---|
 | 模型配置、连接测试、fallback | [AISettingsDrawer](../../../web/src/components/AISettingsDrawer.tsx)、[chat service](../../../web/src/services/chat.ts) → [api.py](../../../src/offerpilot/api.py) `get_settings` / `update_settings` / `test_settings_provider` → [config](../../../src/offerpilot/config.py)、[ConfiguredAIClient](../../../src/offerpilot/ai/client.py) | 保存配置、测试连接、实际功能调用分别验证；某一链路不一定启用 fallback；[设置 API](../../../tests/test_settings_api.py) |

@@ -106,7 +106,7 @@ export default function AsrSettingsCard() {
         {t('使用 OpenAI 兼容的 /audio/transcriptions 接口，默认硅基流动 SenseVoiceSmall。密钥只保存在本机数据目录。')}
       </Typography.Paragraph>
       {loadError ? <Alert type="error" showIcon message={t('语音识别配置读取失败')} action={<Button onClick={() => void reload()}>{t('重试')}</Button>} /> : null}
-      <Form form={form} layout="vertical" onFinish={handleSave} initialValues={{ enabled: false }} disabled={loading || loadError || saving || testing}>
+      <Form name="asr" form={form} layout="vertical" onFinish={handleSave} initialValues={{ enabled: false }} disabled={loading || loadError || saving || testing}>
         <Form.Item name="enabled" label={t('启用转写')} valuePropName="checked"><Switch /></Form.Item>
         <Form.Item name="base_url" label={t('服务地址')} rules={[{ required: true, message: t('请输入服务地址') }]}><Input placeholder="https://api.siliconflow.cn/v1" /></Form.Item>
         <Form.Item name="model" label={t('模型')} rules={[{ required: true, message: t('请输入模型名') }]}><Input placeholder="FunAudioLLM/SenseVoiceSmall" /></Form.Item>
